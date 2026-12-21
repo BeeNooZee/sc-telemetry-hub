@@ -69,6 +69,8 @@ pub struct App {
     demo: bool,
     /// Endpoint of the in-process demo server (overrides the saved config, never persisted).
     demo_endpoint: Option<String>,
+    /// JSONL session log (data_dir/sessions/<date>.jsonl); disabled in demo mode.
+    logger: Option<sc_core::SessionLogger>,
     applied_on_top: Option<bool>,
     journal: pages::journal::JournalUi,
     actions: pages::actions::ActionsUi,
@@ -91,6 +93,7 @@ impl App {
             state,
             page: Page::Dashboard,
             demo,
+            logger: if demo { None } else { sc_core::SessionLogger::new_default() },
             demo_endpoint,
             applied_on_top: None,
             journal: Default::default(),
@@ -165,6 +168,15 @@ impl App {
         let now = Instant::now();
         for f in frames {
             self.state.ingest(*f, now);
+        }
+        // Always drain so the pending buffer stays small; persist only if enabled.
+        let new_events = self.state.drain_new_events();
+        if self.config.session_log_enabled && !new_events.is_empty() {
+            if let Some(logger) = &self.logger {
+                if let Err(e) = logger.append_all(&new_events) {
+                    tracing::warn!("session log: {e:#}");
+                }
+            }
         }
     }
 
