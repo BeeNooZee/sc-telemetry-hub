@@ -222,8 +222,8 @@ fn crime_stat_changes() {
         actor_state(&mut f).crime_stat = if i < 3 { 0 } else if i < 5 { 2 } else { 1 };
         f
     });
-    assert!(has(&s, "CrimeStat : 0 → 2"));
-    assert!(has(&s, "CrimeStat : 2 → 1"));
+    assert!(has(&s, "CrimeStat : 0 › 2"));
+    assert!(has(&s, "CrimeStat : 2 › 1"));
     assert_eq!(s.session.max_crime_stat, 2);
 }
 

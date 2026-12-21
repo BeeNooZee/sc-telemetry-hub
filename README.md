@@ -7,6 +7,14 @@ Application compagnon **Star Citizen** écrite en Rust, basée sur l'**API Telem
 Le client du jeu expose un serveur **gRPC local** (`127.0.0.1:2942`, service `sc.game.telemetry.v1.GameTelemetryService`)
 qui envoie l'état du jeu environ 20 fois par seconde. SC Telemetry Hub s'y connecte et affiche tout ce que l'API expose.
 
+## Aperçu
+
+| Tableau de bord | Vaisseau |
+|---|---|
+| ![Tableau de bord](docs/screenshots/01-dashboard.png) | ![Vaisseau](docs/screenshots/03-vehicle.png) |
+| **Personnage** | **Journal** |
+| ![Personnage](docs/screenshots/02-character.png) | ![Journal](docs/screenshots/06-journal.png) |
+
 ## Fonctionnalités
 
 | Page | Contenu |
@@ -50,6 +58,9 @@ cargo run --release -p sc-telemetry-hub           # connexion au jeu
 cargo run --release -p sc-telemetry-hub -- --demo # jeu simulé intégré (pas besoin de Star Citizen)
 cargo run --release -p sc-mock                    # faux serveur seul sur 127.0.0.1:2942 (passphrase: dev-passphrase)
 cargo test --workspace
+
+# Captures de toutes les pages hors écran (simulateur, 175 s de session)
+cargo run -p sc-telemetry-hub --example screenshot -- docs/screenshots 175
 ```
 
 Aucune installation de `protoc` n'est nécessaire : les `.proto` sont compilés en Rust pur avec `protox`.
@@ -62,7 +73,7 @@ Aucune installation de `protoc` n'est nécessaire : les `.proto` sont compilés 
 | `crates/sc-client` | Client gRPC : auth `Bearer`, reconnexion automatique avec backoff, watchdog, actions |
 | `crates/sc-core` | Agrégation d'état, statistiques de session, historiques, journal, config, formatage FR |
 | `crates/sc-mock` | Simulateur de session de jeu scénarisée (boucle de 5 min) + serveur gRPC fidèle (auth, rate limit) |
-| `app` | Interface desktop egui |
+| `app` | Interface desktop egui 0.38, thème HUD (polices Orbitron / Rajdhani / Share Tech Mono, licence SIL OFL) |
 
 ## Limites
 

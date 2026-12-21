@@ -1,68 +1,315 @@
-//! "Armes": weapons, countermeasures, settings, turret and force feedback.
+//! "Armes": fire-control MFD — active preset, weapon hardpoints, countermeasure magazines,
+//! weapon settings, turret and force feedback.
 
-use egui::{RichText, Ui};
+use egui::{Align2, Color32, Margin, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use sc_core::TelemetryState;
-use sc_proto::FeedbackAxes;
+use sc_proto::countermeasures::CountermeasureType;
+use sc_proto::{FeedbackAxes, WeaponState, WeaponsFrame};
 
-use crate::{data, fmt, theme, widgets};
+use crate::theme::{self, alpha};
+use crate::{data, fmt, widgets};
+
+const GAP: f32 = 12.0;
 
 pub fn show(ui: &mut Ui, s: &TelemetryState) {
-    ui.columns(2, |cols| {
-        weapons_card(&mut cols[0], s);
-        cols[0].add_space(8.0);
-        countermeasures_card(&mut cols[0], s);
+    let w = data::weapons(s);
+    header_plate(ui, w);
+    ui.add_space(GAP);
 
-        settings_card(&mut cols[1], s);
-        cols[1].add_space(8.0);
-        turret_card(&mut cols[1], s);
-        cols[1].add_space(8.0);
-        force_feedback_card(&mut cols[1], s);
+    split(ui, 0.6, 860.0, |ui| weapons_card(ui, w), |ui| countermeasures_card(ui, w));
+    ui.add_space(GAP);
+
+    widgets::responsive_columns(ui, 2, 360.0, |ui, i| match i {
+        0 => settings_card(ui, w),
+        _ => turret_card(ui, s),
+    });
+
+    force_feedback_card(ui, s);
+}
+
+// ============================================================ helpers
+
+fn split(ui: &mut Ui, ratio: f32, min_total: f32, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    let avail = ui.available_width();
+    if avail < min_total {
+        left(ui);
+        ui.add_space(GAP);
+        right(ui);
+        return;
+    }
+    let lw = ((avail - GAP) * ratio).floor();
+    let rw = avail - GAP - lw;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.allocate_ui_with_layout(Vec2::new(lw, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(lw);
+            left(ui);
+        });
+        ui.allocate_ui_with_layout(Vec2::new(rw, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(rw);
+            right(ui);
+        });
     });
 }
 
-fn weapons_card(ui: &mut Ui, s: &TelemetryState) {
-    widgets::card(ui, "Armement", |ui| {
-        let Some(w) = data::weapons(s) else {
+fn plate<R>(ui: &mut Ui, accent: Color32, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let bg = ui.painter().add(Shape::Noop);
+    let inner = egui::Frame::new()
+        .inner_margin(Margin { left: 18, right: 18, top: 12, bottom: 12 })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            body(ui)
+        });
+    let rect = inner.response.rect;
+    let mut shapes = widgets::paint_plate(rect, 16.0, theme::PANEL_HI, theme::LINE_BRIGHT, accent);
+    let sheen = Rect::from_min_max(rect.left_top() + Vec2::new(16.0, 1.0), Pos2::new(rect.left() + rect.width() * 0.45, rect.bottom() - 1.0));
+    let mut mesh = egui::epaint::Mesh::default();
+    let l = alpha(accent, 0.10);
+    for (pos, c) in [
+        (sheen.left_top(), l),
+        (sheen.right_top(), Color32::TRANSPARENT),
+        (sheen.right_bottom(), Color32::TRANSPARENT),
+        (sheen.left_bottom(), l),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: c });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    shapes.push(Shape::mesh(mesh));
+    ui.painter().set(bg, Shape::Vec(shapes));
+    inner.inner
+}
+
+fn recess(p: &Painter, rect: Rect, border: Color32) {
+    let pts = widgets::chamfer(rect, 6.0);
+    p.add(Shape::convex_polygon(pts.clone(), Color32::from_rgba_premultiplied(2, 6, 12, 215), Stroke::NONE));
+    let shade = Rect::from_min_max(rect.left_top() + Vec2::new(6.0, 1.0), Pos2::new(rect.right() - 1.0, rect.top() + 7.0));
+    theme::vertical_gradient(p, shade, Color32::from_rgba_premultiplied(0, 0, 0, 110), Color32::TRANSPARENT);
+    p.add(Shape::closed_line(pts, Stroke::new(1.0, border)));
+}
+
+fn caps(text: &str, size: f32, color: Color32) -> RichText {
+    RichText::new(text.to_uppercase()).font(theme::font_bold(size)).color(color).extra_letter_spacing(1.0)
+}
+
+fn led(p: &Painter, c: Pos2, on: bool, color: Color32, glow: f32) {
+    if on {
+        p.circle_filled(c, 7.5, alpha(color, 0.18 * glow));
+        p.circle_filled(c, 4.0, alpha(color, glow.max(0.35)));
+    } else {
+        p.circle_filled(c, 4.0, theme::OFF);
+        p.circle_stroke(c, 4.0, Stroke::new(1.0, alpha(theme::LINE_BRIGHT, 0.6)));
+    }
+}
+
+fn animate(ui: &Ui) {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+}
+
+/// Summary chip: caption + big mono value, recessed.
+fn chip(ui: &mut Ui, caption: &str, value: &str, color: Color32) {
+    let cg = ui.painter().layout_no_wrap(caption.to_uppercase(), theme::font_bold(11.0), theme::MUTED);
+    let w = (cg.size().x + 24.0).max(96.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 60.0), Sense::hover());
+    let p = ui.painter();
+    recess(p, r, alpha(color, 0.45));
+    p.galley(r.left_top() + Vec2::new(11.0, 8.0), cg, theme::MUTED);
+    p.text(r.left_bottom() + Vec2::new(11.0, -8.0), Align2::LEFT_BOTTOM, value, theme::font_mono(24.0), color);
+}
+
+// ============================================================ header
+
+fn header_plate(ui: &mut Ui, w: Option<&WeaponsFrame>) {
+    let Some(w) = w else {
+        plate(ui, theme::MUTED, |ui| {
+            ui.horizontal(|ui| {
+                reticle_icon(ui, 64.0, theme::MUTED, true);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(caps("Contrôle de tir · hors ligne", 12.0, theme::MUTED));
+                    ui.label(RichText::new("SYSTÈMES D'ARMES INACTIFS").font(theme::font_display(22.0)).color(theme::TEXT_BRIGHT).extra_letter_spacing(2.0));
+                    ui.label(RichText::new("Aucune commande d'armes disponible : prenez un poste pilote ou une tourelle.").color(theme::MUTED));
+                });
+            });
+        });
+        return;
+    };
+    let name = if w.preset_name.is_empty() { "—" } else { w.preset_name.as_str() };
+    let name_w = ui.painter().layout_no_wrap(name.to_uppercase(), theme::font_display(26.0), theme::TEXT_BRIGHT).size().x;
+    let name_w = (name_w + name.chars().count() as f32 * 2.0).max(280.0) + 90.0;
+    plate(ui, theme::ACCENT, |ui| {
+        if ui.available_width() >= name_w + 560.0 {
+            ui.horizontal(|ui| {
+                preset_title(ui, w);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| preset_chips(ui, w));
+            });
+        } else {
+            ui.horizontal(|ui| preset_title(ui, w));
+            ui.add_space(6.0);
+            let aw = ui.available_width();
+            ui.allocate_ui_with_layout(Vec2::new(aw, 60.0), egui::Layout::right_to_left(egui::Align::Center), |ui| preset_chips(ui, w));
+        }
+    });
+}
+
+fn preset_title(ui: &mut Ui, w: &WeaponsFrame) {
+    // Preset index block.
+    let (r, _) = ui.allocate_exact_size(Vec2::new(74.0, 68.0), Sense::hover());
+    let p = ui.painter();
+    let pts = widgets::chamfer(r, 10.0);
+    p.add(Shape::convex_polygon(pts.clone(), alpha(theme::ACCENT, 0.12), Stroke::NONE));
+    p.add(Shape::closed_line(pts, Stroke::new(1.5, theme::ACCENT)));
+    p.text(r.center_top() + Vec2::new(0.0, 7.0), Align2::CENTER_TOP, "PRESET", theme::font_bold(10.5), alpha(theme::ACCENT, 0.8));
+    p.text(r.center() + Vec2::new(0.0, 7.0), Align2::CENTER_CENTER, format!("{:02}", w.preset_index + 1), theme::font_mono(32.0), theme::ACCENT);
+    ui.add_space(6.0);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new("CONTRÔLE DE TIR · PRÉRÉGLAGE ACTIF").font(theme::font_mono(12.0)).color(alpha(theme::ACCENT, 0.8)));
+        let name = if w.preset_name.is_empty() { "—" } else { w.preset_name.as_str() };
+        ui.label(RichText::new(name.to_uppercase()).font(theme::font_display(26.0)).color(theme::TEXT_BRIGHT).extra_letter_spacing(2.0));
+        ui.label(RichText::new(format!("Préréglage n° {}", w.preset_index + 1)).font(theme::font_mono(13.0)).color(theme::MUTED));
+    });
+}
+
+fn preset_chips(ui: &mut Ui, w: &WeaponsFrame) {
+    ui.spacing_mut().item_spacing.x = 10.0;
+    let n = w.weapons.len();
+    let powered = w.weapons.iter().filter(|x| x.is_powered).count();
+    let ready = w.weapons.iter().filter(|x| x.ready_to_fire).count();
+    let inp = w.weapons.iter().filter(|x| x.contained_in_preset).count();
+    let frac = |k: usize| format!("{k}/{n}");
+    let tone = |k: usize| if n == 0 { theme::MUTED } else if k == n { theme::GOOD } else if k == 0 { theme::BAD } else { theme::WARN };
+    if let Some(st) = &w.settings {
+        let (txt, c) = if st.gimbals_locked { ("VERROUILLÉS", theme::WARN) } else { ("LIBRES", theme::PRIMARY) };
+        let cg = ui.painter().layout_no_wrap(txt.into(), theme::font_bold(17.0), c);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(cg.size().x.max(70.0) + 24.0, 60.0), Sense::hover());
+        let p = ui.painter();
+        recess(p, r, alpha(c, 0.5));
+        p.text(r.left_top() + Vec2::new(11.0, 8.0), Align2::LEFT_TOP, "CARDANS", theme::font_bold(11.0), theme::MUTED);
+        p.galley(Pos2::new(r.left() + 11.0, r.bottom() - 9.0 - cg.size().y), cg, c);
+    }
+    chip(ui, "Dans le préréglage", &frac(inp), theme::ACCENT);
+    chip(ui, "Prêtes au tir", &frac(ready), tone(ready));
+    chip(ui, "Alimentées", &frac(powered), tone(powered));
+}
+
+/// Painted targeting reticle.
+fn reticle_icon(ui: &mut Ui, size: f32, color: Color32, sweep: bool) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter();
+    let c = r.center();
+    let rad = size * 0.42;
+    p.circle_stroke(c, rad, Stroke::new(1.2, alpha(color, 0.8)));
+    p.circle_stroke(c, rad * 0.55, Stroke::new(1.0, alpha(color, 0.45)));
+    for d in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+        p.line_segment([c + d * rad * 0.7, c + d * (rad + 5.0)], Stroke::new(1.5, color));
+    }
+    p.circle_filled(c, 2.0, color);
+    if sweep {
+        let t = ui.input(|i| i.time);
+        animate(ui);
+        let a = (t * 1.4) as f32;
+        p.line_segment([c, c + Vec2::new(a.cos(), a.sin()) * rad], Stroke::new(1.5, alpha(theme::PRIMARY, 0.6)));
+    }
+}
+
+// ============================================================ weapons list
+
+fn weapons_card(ui: &mut Ui, w: Option<&WeaponsFrame>) {
+    widgets::panel_tinted(ui, "Armement", "WPN-01", theme::ACCENT, |ui| {
+        let Some(w) = w else {
             widgets::placeholder(ui, "Aucune commande d'armes disponible");
             return;
         };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Préréglage :").color(theme::MUTED));
-            let name = if w.preset_name.is_empty() { "—" } else { w.preset_name.as_str() };
-            ui.label(RichText::new(name).strong().color(theme::ACCENT));
-            ui.label(RichText::new(format!("(n° {})", w.preset_index + 1)).color(theme::MUTED));
-        });
         if w.weapons.is_empty() {
             widgets::placeholder(ui, "Aucune arme");
             return;
         }
-        egui::Grid::new("weapons_grid")
-            .num_columns(4)
-            .striped(true)
-            .spacing([14.0, 4.0])
-            .show(ui, |ui| {
-                for h in ["Arme", "Alimentée", "Prête", "Dans le préréglage"] {
-                    ui.label(RichText::new(h).color(theme::MUTED));
-                }
-                ui.end_row();
-                for wp in &w.weapons {
-                    ui.label(if wp.name.is_empty() { "—" } else { wp.name.as_str() });
-                    cell(ui, wp.is_powered, theme::GOOD);
-                    cell(ui, wp.ready_to_fire, theme::GOOD);
-                    cell(ui, wp.contained_in_preset, theme::ACCENT);
-                    ui.end_row();
-                }
-            });
+        // Column legend.
+        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+        let p = ui.painter();
+        p.text(r.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, "POINT D'EMPORT", theme::font_bold(11.0), theme::MUTED);
+        let cols = status_columns(r);
+        p.text(Pos2::new(cols[0], r.center().y), Align2::CENTER_CENTER, "ALIMENTÉE", theme::font_bold(11.0), theme::MUTED);
+        p.text(Pos2::new(cols[1], r.center().y), Align2::CENTER_CENTER, "PRÊTE", theme::font_bold(11.0), theme::MUTED);
+        p.text(Pos2::new(cols[2], r.center().y), Align2::CENTER_CENTER, "PRÉRÉGLAGE", theme::font_bold(11.0), theme::MUTED);
+        ui.add_space(2.0);
+        let t = ui.input(|i| i.time);
+        for (i, wp) in w.weapons.iter().enumerate() {
+            weapon_row(ui, i, wp, t);
+        }
     });
 }
 
-fn cell(ui: &mut Ui, b: bool, on: egui::Color32) {
-    ui.label(RichText::new(fmt::yes_no(b)).color(if b { on } else { theme::MUTED }));
+/// X centers of the three status columns of a weapon row.
+fn status_columns(r: Rect) -> [f32; 3] {
+    let right = r.right() - 14.0;
+    [right - 190.0, right - 118.0, right - 40.0]
 }
 
-fn countermeasures_card(ui: &mut Ui, s: &TelemetryState) {
-    widgets::card(ui, "Contre-mesures", |ui| {
-        let Some(w) = data::weapons(s) else {
+fn weapon_row(ui: &mut Ui, i: usize, wp: &WeaponState, t: f64) {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::hover());
+    let p = ui.painter();
+    let inp = wp.contained_in_preset;
+    let (state_txt, state_c) = if wp.ready_to_fire {
+        ("PRÊTE AU TIR", theme::GOOD)
+    } else if wp.is_powered {
+        ("EN CHARGE", theme::WARN)
+    } else {
+        ("HORS TENSION", theme::BAD)
+    };
+    let charging = wp.is_powered && !wp.ready_to_fire;
+    if charging {
+        animate(ui);
+    }
+    let pts = widgets::chamfer(r, 9.0);
+    let fill = if inp { alpha(theme::ACCENT, 0.09) } else { Color32::from_rgba_premultiplied(2, 6, 12, 200) };
+    p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+    if inp {
+        theme::horizontal_gradient(p, Rect::from_min_max(r.left_top() + Vec2::new(9.0, 1.0), Pos2::new(r.left() + r.width() * 0.5, r.bottom() - 1.0)), alpha(theme::ACCENT, 0.10), Color32::TRANSPARENT);
+    }
+    p.add(Shape::closed_line(pts, Stroke::new(1.0, if inp { alpha(theme::ACCENT, 0.8) } else { theme::LINE })));
+    // Accent strip.
+    p.rect_filled(Rect::from_min_size(r.left_top() + Vec2::new(0.0, 12.0), Vec2::new(3.0, r.height() - 18.0)), 0.0, if inp { theme::ACCENT } else { alpha(state_c, 0.5) });
+    // Slot number.
+    p.text(r.left_center() + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, format!("{:02}", i + 1), theme::font_mono(18.0), if inp { theme::ACCENT } else { theme::MUTED });
+    // Name + state.
+    let name = if wp.name.is_empty() { "—" } else { wp.name.as_str() };
+    let cols = status_columns(r);
+    let name_max = cols[0] - 40.0 - (r.left() + 50.0);
+    let ng = p.layout(name.to_owned(), theme::font_bold(16.0), if wp.is_powered { theme::TEXT_BRIGHT } else { theme::MUTED }, name_max.max(60.0));
+    let ny = r.top() + 8.0;
+    let nh = ng.size().y.min(22.0);
+    p.galley(Pos2::new(r.left() + 50.0, ny), ng, theme::TEXT_BRIGHT);
+    let k = if charging { 0.4 + 0.6 * theme::pulse(t, 1.5) } else { 1.0 };
+    p.text(Pos2::new(r.left() + 50.0, ny + nh + 2.0), Align2::LEFT_TOP, state_txt, theme::font_bold(11.5), alpha(state_c, k));
+    // Status LEDs.
+    let cy = r.center().y;
+    led(p, Pos2::new(cols[0], cy), wp.is_powered, theme::GOOD, 1.0);
+    led(p, Pos2::new(cols[1], cy), wp.ready_to_fire || charging, if wp.ready_to_fire { theme::GOOD } else { theme::WARN }, k);
+    // Preset tag.
+    let tag = Rect::from_center_size(Pos2::new(cols[2], cy), Vec2::new(58.0, 22.0));
+    if inp {
+        p.add(Shape::convex_polygon(widgets::chamfer(tag, 5.0), theme::ACCENT, Stroke::NONE));
+        p.text(tag.center(), Align2::CENTER_CENTER, "ARMÉE", theme::font_bold(12.0), theme::BG_DEEP);
+    } else {
+        p.add(Shape::closed_line(widgets::chamfer(tag, 5.0), Stroke::new(1.0, theme::LINE)));
+        p.text(tag.center(), Align2::CENTER_CENTER, "—", theme::font_mono(12.0), theme::MUTED);
+    }
+    resp.on_hover_text(format!(
+        "{name}\nAlimentée : {}\nPrête : {}\nDans le préréglage : {}",
+        fmt::yes_no(wp.is_powered),
+        fmt::yes_no(wp.ready_to_fire),
+        fmt::yes_no(inp)
+    ));
+    ui.add_space(6.0 - ui.spacing().item_spacing.y);
+}
+
+// ============================================================ countermeasures
+
+fn countermeasures_card(ui: &mut Ui, w: Option<&WeaponsFrame>) {
+    widgets::panel_tinted(ui, "Contre-mesures", "CMS-02", theme::WARN, |ui| {
+        let Some(w) = w else {
             widgets::placeholder(ui, "Indisponible");
             return;
         };
@@ -70,22 +317,88 @@ fn countermeasures_card(ui: &mut Ui, s: &TelemetryState) {
             widgets::placeholder(ui, "Aucune contre-mesure");
             return;
         }
-        widgets::kv_grid(ui, "cm_grid", |ui| {
-            for cm in &w.countermeasures {
-                let c = if cm.amount == 0 { theme::BAD } else { egui::Color32::WHITE };
-                widgets::kv(
-                    ui,
-                    fmt::label_countermeasure(cm.r#type),
-                    RichText::new(cm.amount.to_string()).color(c).strong(),
-                );
+        for (k, cm) in w.countermeasures.iter().enumerate() {
+            if k > 0 {
+                ui.add_space(8.0);
             }
-        });
+            let color = match CountermeasureType::try_from(cm.r#type) {
+                Ok(CountermeasureType::Decoy) => theme::ACCENT,
+                Ok(CountermeasureType::Noise) => theme::SHIELD,
+                _ => theme::PRIMARY,
+            };
+            // Largest amount seen = magazine capacity.
+            let id = egui::Id::unique(("wpn_cm_cap", cm.r#type));
+            let seen = ui.data_mut(|d| {
+                let m = d.get_temp_mut_or_default::<u32>(id);
+                *m = (*m).max(cm.amount);
+                *m
+            });
+            let cap = seen.max(cm.amount).max(1);
+            magazine(ui, fmt::label_countermeasure(cm.r#type), cm.amount, cap, color);
+        }
     });
 }
 
-fn settings_card(ui: &mut Ui, s: &TelemetryState) {
-    widgets::card(ui, "Réglages des armes", |ui| {
-        let Some(st) = data::weapons(s).and_then(|w| w.settings.as_ref()) else {
+fn magazine(ui: &mut Ui, label: &str, amount: u32, cap: u32, color: Color32) {
+    let ratio = amount as f32 / cap as f32;
+    let c = if amount == 0 {
+        theme::BAD
+    } else if ratio < 0.25 {
+        theme::WARN
+    } else {
+        color
+    };
+    let avail = ui.available_width();
+    let per_row = ((avail - 24.0) / 40.0).clamp(8.0, 12.0) as usize;
+    let rows = (cap as usize).div_ceil(per_row);
+    let pip_h = 18.0;
+    let h = 58.0 + rows as f32 * (pip_h + 4.0) + 6.0;
+    let (r, _) = ui.allocate_exact_size(Vec2::new(avail, h), Sense::hover());
+    let p = ui.painter();
+    recess(p, r, alpha(c, 0.4));
+    p.text(r.left_top() + Vec2::new(12.0, 9.0), Align2::LEFT_TOP, label.to_uppercase(), theme::font_bold(13.0), theme::TEXT);
+    let status = if amount == 0 {
+        "VIDE"
+    } else if ratio < 0.25 {
+        "NIVEAU BAS"
+    } else {
+        "PRÊT"
+    };
+    p.text(r.left_top() + Vec2::new(12.0, 27.0), Align2::LEFT_TOP, status, theme::font_bold(11.0), alpha(c, 0.85));
+    // Big counter.
+    let cg = p.layout_no_wrap(format!("/{cap}"), theme::font_mono(14.0), theme::MUTED);
+    let cw = cg.size().x;
+    p.galley(Pos2::new(r.right() - 12.0 - cw, r.top() + 30.0), cg, theme::MUTED);
+    p.text(Pos2::new(r.right() - 16.0 - cw, r.top() + 46.0), Align2::RIGHT_BOTTOM, format!("{amount:02}"), theme::font_mono(38.0), c);
+    // Pips (ammo-style).
+    let x0 = r.left() + 12.0;
+    let usable = r.width() - 24.0;
+    let gap = 4.0;
+    let pw = (usable - gap * (per_row as f32 - 1.0)) / per_row as f32;
+    for i in 0..cap as usize {
+        let row = i / per_row;
+        let col = i % per_row;
+        let pr = Rect::from_min_size(
+            Pos2::new(x0 + col as f32 * (pw + gap), r.top() + 56.0 + row as f32 * (pip_h + 4.0)),
+            Vec2::new(pw, pip_h),
+        );
+        let skew = 4.0_f32.min(pw * 0.3);
+        let pts = vec![pr.left_bottom(), pr.left_top() + Vec2::new(skew, 0.0), pr.right_top(), pr.right_bottom() - Vec2::new(skew, 0.0)];
+        if (i as u32) < amount {
+            p.add(Shape::convex_polygon(pts.clone(), c, Stroke::NONE));
+            p.add(Shape::closed_line(pts, Stroke::new(2.0, alpha(c, 0.15))));
+        } else {
+            p.add(Shape::convex_polygon(pts.clone(), theme::OFF, Stroke::NONE));
+            p.add(Shape::closed_line(pts, Stroke::new(1.0, alpha(theme::LINE, 0.8))));
+        }
+    }
+}
+
+// ============================================================ settings & turret
+
+fn settings_card(ui: &mut Ui, w: Option<&WeaponsFrame>) {
+    widgets::panel(ui, "Réglages des armes", "CFG-03", |ui| {
+        let Some(st) = w.and_then(|w| w.settings.as_ref()) else {
             widgets::placeholder(ui, "Indisponible");
             return;
         };
@@ -99,48 +412,241 @@ fn settings_card(ui: &mut Ui, s: &TelemetryState) {
             ("Pips estompés", st.use_fading_pips),
             ("Cardans verrouillés", st.gimbals_locked),
         ];
-        egui::Grid::new("wset").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
-            for (i, (n, on)) in items.iter().enumerate() {
-                widgets::led(ui, n, *on);
-                if i % 2 == 1 {
-                    ui.end_row();
+        let avail = ui.available_width();
+        let per_row = if avail > 380.0 { 2 } else { 1 };
+        let gap = 6.0;
+        let tw = (avail - gap * (per_row as f32 - 1.0)) / per_row as f32;
+        for row in items.chunks(per_row) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (n, on) in row {
+                    toggle_tile(ui, tw, n, *on);
                 }
+            });
+            ui.add_space(gap - ui.spacing().item_spacing.y);
+        }
+    });
+}
+
+fn toggle_tile(ui: &mut Ui, w: f32, name: &str, on: bool) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
+    let p = ui.painter();
+    recess(p, r, if on { alpha(theme::GOOD, 0.4) } else { alpha(theme::LINE, 0.8) });
+    let sw = Rect::from_center_size(Pos2::new(r.left() + 24.0, r.center().y), Vec2::new(26.0, 12.0));
+    p.rect_filled(sw, 6.0, if on { alpha(theme::GOOD, 0.25) } else { theme::OFF });
+    p.rect_stroke(sw, 6.0, Stroke::new(1.0, if on { theme::GOOD } else { theme::LINE }), egui::StrokeKind::Inside);
+    let kx = if on { sw.right() - 6.0 } else { sw.left() + 6.0 };
+    p.circle_filled(Pos2::new(kx, sw.center().y), 4.0, if on { theme::GOOD } else { theme::MUTED });
+    p.text(r.left_center() + Vec2::new(46.0, 0.0), Align2::LEFT_CENTER, name, theme::font_body(14.5), if on { theme::TEXT_BRIGHT } else { theme::MUTED });
+    p.text(r.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, if on { "ON" } else { "OFF" }, theme::font_mono(11.5), if on { theme::GOOD } else { alpha(theme::MUTED, 0.7) });
+}
+
+fn turret_card(ui: &mut Ui, s: &TelemetryState) {
+    let t = data::turret(s);
+    let accent = if t.is_some() { theme::PRIMARY } else { theme::MUTED };
+    widgets::panel_tinted(ui, "Tourelle", "TUR-04", accent, |ui| {
+        ui.horizontal(|ui| {
+            let size = 120.0;
+            turret_scope(ui, size, t.is_some());
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.add_space(8.0);
+                match t {
+                    None => {
+                        ui.label(caps("Poste de tir", 11.5, theme::MUTED));
+                        ui.label(RichText::new("INACTIF").font(theme::font_display(20.0)).color(theme::MUTED).extra_letter_spacing(2.0));
+                        widgets::placeholder(ui, "Pas aux commandes d'une tourelle");
+                    }
+                    Some(t) => {
+                        ui.label(caps("Poste de tir", 11.5, theme::MUTED));
+                        ui.label(RichText::new("TOURELLE ACTIVE").font(theme::font_display(20.0)).color(theme::PRIMARY).extra_letter_spacing(2.0));
+                        ui.add_space(6.0);
+                        let w = ui.available_width().min(300.0);
+                        toggle_tile(ui, w, "Amplification de lumière", t.light_amplification);
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn turret_scope(ui: &mut Ui, size: f32, active: bool) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter_at(r.expand(2.0));
+    let c = r.center();
+    let rad = size * 0.46;
+    let col = if active { theme::PRIMARY } else { theme::MUTED };
+    let t = ui.input(|i| i.time);
+    p.circle_filled(c, rad, Color32::from_rgba_premultiplied(2, 7, 14, 210));
+    p.circle_stroke(c, rad, Stroke::new(1.5, alpha(col, 0.8)));
+    p.circle_stroke(c, rad * 0.66, Stroke::new(1.0, alpha(col, 0.35)));
+    p.circle_stroke(c, rad * 0.33, Stroke::new(1.0, alpha(col, 0.25)));
+    for i in 0..36 {
+        let a = (i as f32 * 10.0).to_radians();
+        let d = Vec2::new(a.cos(), a.sin());
+        let len = if i % 9 == 0 { 8.0 } else { 3.0 };
+        p.line_segment([c + d * rad, c + d * (rad - len)], Stroke::new(1.0, alpha(col, 0.7)));
+    }
+    p.line_segment([c - Vec2::new(rad, 0.0), c - Vec2::new(8.0, 0.0)], Stroke::new(1.0, alpha(col, 0.6)));
+    p.line_segment([c + Vec2::new(8.0, 0.0), c + Vec2::new(rad, 0.0)], Stroke::new(1.0, alpha(col, 0.6)));
+    p.line_segment([c - Vec2::new(0.0, rad), c - Vec2::new(0.0, 8.0)], Stroke::new(1.0, alpha(col, 0.6)));
+    p.line_segment([c + Vec2::new(0.0, 8.0), c + Vec2::new(0.0, rad)], Stroke::new(1.0, alpha(col, 0.6)));
+    if active {
+        animate(ui);
+        // Rotating sweep.
+        let a = (t * 1.2) as f32;
+        for k in 0..12 {
+            let aa = a - k as f32 * 0.05;
+            p.line_segment([c, c + Vec2::new(aa.cos(), aa.sin()) * rad], Stroke::new(2.0, alpha(theme::PRIMARY, 0.5 * (1.0 - k as f32 / 12.0))));
+        }
+        p.circle_stroke(c, 6.0 + 2.0 * theme::pulse(t, 1.0), Stroke::new(1.5, theme::ACCENT));
+    }
+    p.circle_filled(c, 2.0, col);
+}
+
+// ============================================================ force feedback
+
+fn force_feedback_card(ui: &mut Ui, s: &TelemetryState) {
+    widgets::panel_tinted(ui, "Retour de force", "HFB-05", theme::VIOLET, |ui| {
+        let Some(ff) = data::force_feedback(s) else {
+            widgets::placeholder(ui, "Aucune donnée de retour de force");
+            return;
+        };
+        widgets::responsive_columns(ui, 3, 300.0, |ui, i| match i {
+            0 => {
+                section_label(ui, "Vibrations");
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 12.0) / 2.0;
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    vu_meter(ui, w, "Recul (tir)", ff.gunfire, theme::BAD);
+                    vu_meter(ui, w, "Vibreur de manche", ff.stick_shaker, theme::WARN);
+                });
+            }
+            1 => axes_block(ui, "Rotation", ff.angular.as_ref(), ["Tangage", "Roulis", "Lacet"]),
+            _ => axes_block(ui, "Translation", ff.linear.as_ref(), ["Latéral", "Longitudinal", "Vertical"]),
+        });
+        legend(ui);
+    });
+}
+
+fn section_label(ui: &mut Ui, text: &str) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+    let p = ui.painter();
+    let g = p.layout_no_wrap(text.to_uppercase(), theme::font_bold(12.5), theme::MUTED);
+    let gw = g.size().x;
+    p.galley(Pos2::new(r.left(), r.center().y - g.size().y / 2.0), g, theme::MUTED);
+    p.line_segment([Pos2::new(r.left() + gw + 8.0, r.center().y), Pos2::new(r.right(), r.center().y)], Stroke::new(1.0, theme::LINE));
+}
+
+fn legend(ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        for (txt, c) in [("Résistance", theme::ACCENT), ("Amortissement", theme::PRIMARY)] {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), Sense::hover());
+            ui.painter().rect_filled(r, 0.0, c);
+            ui.label(caps(txt, 11.5, theme::MUTED));
+            ui.add_space(10.0);
+        }
+    });
+}
+
+/// Vertical segmented level meter with a big value.
+fn vu_meter(ui: &mut Ui, w: f32, label: &str, v: f32, color: Color32) {
+    let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 176.0), Sense::hover());
+    let p = ui.painter();
+    recess(p, r, alpha(if v > 0.01 { color } else { theme::LINE }, if v > 0.01 { 0.6 } else { 0.8 }));
+    p.text(r.center_top() + Vec2::new(0.0, 8.0), Align2::CENTER_TOP, label.to_uppercase(), theme::font_bold(11.0), theme::MUTED);
+    let bar = Rect::from_min_max(Pos2::new(r.center().x - 16.0, r.top() + 28.0), Pos2::new(r.center().x + 16.0, r.bottom() - 34.0));
+    let n = 14;
+    let gap = 2.0;
+    let sh = (bar.height() - gap * (n as f32 - 1.0)) / n as f32;
+    for i in 0..n {
+        let f = (i as f32 + 1.0) / n as f32;
+        let y1 = bar.bottom() - i as f32 * (sh + gap);
+        let seg = Rect::from_min_max(Pos2::new(bar.left(), y1 - sh), Pos2::new(bar.right(), y1));
+        let lit = v >= f - 0.5 / n as f32 && v > 0.0;
+        let c = if f > 0.85 { theme::BAD } else { color };
+        p.rect_filled(seg, 0.0, if lit { c } else { theme::OFF });
+        if lit {
+            p.rect_filled(seg.expand2(Vec2::new(4.0, 0.0)), 0.0, alpha(c, 0.12));
+        }
+    }
+    p.text(r.center_bottom() - Vec2::new(0.0, 8.0), Align2::CENTER_BOTTOM, format!("{v:.2}"), theme::font_mono(20.0), if v > 0.01 { color } else { theme::MUTED });
+}
+
+/// Crosshair envelope (X/Y resistance & damping) plus per-axis bars.
+fn axes_block(ui: &mut Ui, title: &str, a: Option<&FeedbackAxes>, names: [&str; 3]) {
+    section_label(ui, title);
+    let Some(a) = a else {
+        widgets::placeholder(ui, "—");
+        return;
+    };
+    let vals: Vec<(f32, f32)> = [a.x.as_ref(), a.y.as_ref(), a.z.as_ref()]
+        .iter()
+        .map(|ax| ax.map(|x| (x.resistance.clamp(0.0, 1.0), x.damping.clamp(0.0, 1.0))).unwrap_or((0.0, 0.0)))
+        .collect();
+    ui.horizontal_top(|ui| {
+        let size = (ui.available_width() * 0.42).clamp(110.0, 150.0);
+        crosshair(ui, size, vals[0], vals[1], names);
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (n, (res, damp)) in names.iter().zip(&vals) {
+                axis_bars(ui, n, *res, *damp);
             }
         });
     });
 }
 
-fn turret_card(ui: &mut Ui, s: &TelemetryState) {
-    widgets::card(ui, "Tourelle", |ui| match data::turret(s) {
-        None => widgets::placeholder(ui, "Pas aux commandes d'une tourelle"),
-        Some(t) => widgets::led(ui, "Amplification de lumière", t.light_amplification),
-    });
-}
-
-fn axes(ui: &mut Ui, title: &str, a: Option<&FeedbackAxes>, names: [&str; 3]) {
-    ui.label(RichText::new(title).strong());
-    let Some(a) = a else {
-        ui.weak("—");
-        return;
-    };
-    for (name, ax) in names.iter().zip([a.x.as_ref(), a.y.as_ref(), a.z.as_ref()]) {
-        let (r, d) = ax.map(|x| (x.resistance, x.damping)).unwrap_or((0.0, 0.0));
-        widgets::mini_bar(ui, &format!("{name} · résist."), r, theme::ACCENT);
-        widgets::mini_bar(ui, &format!("{name} · amort."), d, theme::INFO);
+fn crosshair(ui: &mut Ui, size: f32, x: (f32, f32), y: (f32, f32), names: [&str; 3]) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter_at(r.expand(2.0));
+    let c = r.center();
+    let half = size / 2.0 - 10.0;
+    recess(&p, r, theme::LINE);
+    // Grid.
+    for k in 1..4 {
+        let d = half * k as f32 / 4.0;
+        p.rect_stroke(Rect::from_center_size(c, Vec2::splat(d * 2.0)), 0.0, Stroke::new(1.0, alpha(theme::LINE, 0.5)), egui::StrokeKind::Middle);
     }
+    p.line_segment([c - Vec2::new(half, 0.0), c + Vec2::new(half, 0.0)], Stroke::new(1.0, theme::LINE_BRIGHT));
+    p.line_segment([c - Vec2::new(0.0, half), c + Vec2::new(0.0, half)], Stroke::new(1.0, theme::LINE_BRIGHT));
+    // Resistance envelope.
+    let res = Rect::from_center_size(c, Vec2::new(2.0 * half * x.0, 2.0 * half * y.0).max(Vec2::splat(2.0)));
+    p.rect_filled(res, 0.0, alpha(theme::ACCENT, 0.18));
+    p.rect_stroke(res, 0.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Middle);
+    // Damping envelope (corner brackets).
+    let dmp = Rect::from_center_size(c, Vec2::new(2.0 * half * x.1, 2.0 * half * y.1).max(Vec2::splat(4.0)));
+    let b = 6.0_f32.min(dmp.width() / 2.0).min(dmp.height() / 2.0);
+    let s = Stroke::new(1.5, theme::PRIMARY);
+    for (corner, dx, dy) in [
+        (dmp.left_top(), 1.0, 1.0),
+        (dmp.right_top(), -1.0, 1.0),
+        (dmp.left_bottom(), 1.0, -1.0),
+        (dmp.right_bottom(), -1.0, -1.0),
+    ] {
+        p.add(Shape::line(vec![corner + Vec2::new(b * dx, 0.0), corner, corner + Vec2::new(0.0, b * dy)], s));
+    }
+    p.circle_filled(c, 2.5, theme::TEXT_BRIGHT);
+    // Axis labels.
+    let short = |n: &str| n.chars().take(3).collect::<String>().to_uppercase();
+    p.text(Pos2::new(r.right() - 4.0, c.y - 3.0), Align2::RIGHT_BOTTOM, short(names[0]), theme::font_bold(10.0), theme::MUTED);
+    p.text(Pos2::new(c.x + 4.0, r.top() + 3.0), Align2::LEFT_TOP, short(names[1]), theme::font_bold(10.0), theme::MUTED);
 }
 
-fn force_feedback_card(ui: &mut Ui, s: &TelemetryState) {
-    widgets::card(ui, "Retour de force", |ui| {
-        let Some(ff) = data::force_feedback(s) else {
-            widgets::placeholder(ui, "Aucune donnée de retour de force");
-            return;
-        };
-        widgets::mini_bar(ui, "Recul (tir)", ff.gunfire, theme::BAD);
-        widgets::mini_bar(ui, "Vibreur de manche", ff.stick_shaker, theme::WARN);
-        ui.add_space(4.0);
-        axes(ui, "Rotation", ff.angular.as_ref(), ["Tangage", "Roulis", "Lacet"]);
-        ui.add_space(4.0);
-        axes(ui, "Translation", ff.linear.as_ref(), ["Latéral", "Longitudinal", "Vertical"]);
-    });
+fn axis_bars(ui: &mut Ui, name: &str, res: f32, damp: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
+    let p = ui.painter();
+    p.text(r.left_top() + Vec2::new(0.0, 1.0), Align2::LEFT_TOP, name.to_uppercase(), theme::font_bold(12.0), theme::TEXT);
+    p.text(r.right_top() + Vec2::new(0.0, 1.0), Align2::RIGHT_TOP, format!("{res:.2} · {damp:.2}"), theme::font_mono(12.0), theme::MUTED);
+    for (k, (v, c)) in [(res, theme::ACCENT), (damp, theme::PRIMARY)].into_iter().enumerate() {
+        let y = r.top() + 20.0 + k as f32 * 9.0;
+        let track = Rect::from_min_max(Pos2::new(r.left(), y), Pos2::new(r.right(), y + 5.0));
+        p.rect_filled(track, 0.0, theme::OFF);
+        if v > 0.0 {
+            let fill = Rect::from_min_max(track.left_top(), Pos2::new(track.left() + track.width() * v, track.bottom()));
+            p.rect_filled(fill.expand2(Vec2::new(0.0, 2.0)), 0.0, alpha(c, 0.12));
+            p.rect_filled(fill, 0.0, c);
+        }
+    }
 }

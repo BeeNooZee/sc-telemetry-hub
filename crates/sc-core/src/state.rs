@@ -603,7 +603,7 @@ impl TelemetryState {
                 if prev != cs {
                     self.push_event(
                         EventKind::Economy,
-                        format!("CrimeStat : {prev} → {cs}"),
+                        format!("CrimeStat : {prev} › {cs}"),
                     );
                 }
             }
