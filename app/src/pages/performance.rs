@@ -5,6 +5,7 @@ use egui::{Align, Align2, Color32, Layout, Margin, Pos2, Rect, RichText, Sense, 
 use sc_core::TelemetryState;
 use sc_proto::GameDebugInfo;
 
+use super::dashboard::{history_plot_h, wide_fit_height, wide_row, Slot};
 use crate::theme::{self, alpha};
 use crate::widgets::{self, Tone};
 use crate::{data, fmt};
@@ -22,6 +23,11 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
 
     header_plate(ui, d);
     ui.add_space(12.0);
+
+    if widgets::is_wide(ui) {
+        show_wide(ui, s, d);
+        return;
+    }
 
     let avail = ui.available_width();
     let eq3 = fits(avail, 3, 330.0);
@@ -42,6 +48,43 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
     });
 
     charts(ui, s);
+}
+
+/// Xeneon Edge (2560x720) layout: header plate + one row of full-height columns; each
+/// subsystem column ends with its own history chart.
+fn show_wide(ui: &mut Ui, s: &TelemetryState, d: &GameDebugInfo) {
+    let h = wide_fit_height(ui);
+    // Chart fills what is left of the column (its title row takes ~24 px + spacing).
+    let chart = |ui: &mut Ui, slot: &Slot, id: &str, title: &str, hist: &sc_core::History, c: Color32, unit: &'static str| {
+        ui.add_space(8.0);
+        let ch = (slot.remaining(ui) - 24.0 - 3.0 * ui.spacing().item_spacing.y).max(90.0);
+        history_plot_h(ui, id, title, hist, c, unit, ch);
+    };
+    wide_row(ui, &[1.0, 1.0, 1.0, 1.25], h, |ui, i, slot| match i {
+        0 => widgets::panel(ui, "Client", "CLI-01", |ui| {
+            client_panel(ui, d);
+            chart(ui, slot, "p_fps", "Images / s (client)", &s.fps, theme::GOOD, "fps");
+            slot.fill(ui);
+        }),
+        1 => widgets::panel_tinted(ui, "Réseau", "NET-01", theme::SHIELD, |ui| {
+            network_panel(ui, d);
+            chart(ui, slot, "p_ping", "Ping", &s.ping, theme::SHIELD, "ms");
+            slot.fill(ui);
+        }),
+        2 => widgets::panel_tinted(ui, "Serveur", "SRV-01", theme::VIOLET, |ui| {
+            server_panel(ui, d);
+            chart(ui, slot, "p_sfps", "Images / s (serveur)", &s.server_fps, theme::VIOLET, "fps");
+            slot.fill(ui);
+        }),
+        _ => {
+            widgets::panel(ui, "Budget d'image", "CPU-02", |ui| frame_budget(ui, d));
+            ui.add_space(12.0);
+            widgets::panel(ui, "Mémoire vidéo", "VRM-01", |ui| {
+                vram_panel(ui, d);
+                slot.fill(ui);
+            });
+        }
+    });
 }
 
 // ============================================================ empty state

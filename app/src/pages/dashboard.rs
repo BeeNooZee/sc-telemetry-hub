@@ -18,6 +18,11 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
         widgets::placeholder(ui, "En attente de données… Vérifiez la connexion dans Paramètres.");
     }
 
+    if widgets::is_wide(ui) {
+        show_wide(ui, s, time);
+        return;
+    }
+
     hud_row(ui, "dash_row_hero", &[1.85, 1.0], 940.0, |ui, i, slot| match i {
         0 => hero_panel(ui, s, slot),
         _ => economy_panel(ui, s, slot, time),
@@ -37,19 +42,67 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
     });
 }
 
+/// Xeneon Edge (2560x720) layout: one row of five full-height columns, no scrolling.
+fn show_wide(ui: &mut Ui, s: &TelemetryState, time: f64) {
+    let h = wide_fit_height(ui);
+    wide_row(ui, &[1.75, 1.0, 0.95, 0.95, 1.05], h, |ui, i, slot| match i {
+        0 => {
+            hero_panel(ui, s, &mut Slot::loose(ui));
+            ui.add_space(GAP);
+            events_panel(ui, s, slot);
+        }
+        1 => {
+            economy_panel(ui, s, &mut Slot::loose(ui), time);
+            ui.add_space(GAP);
+            trends_panel(ui, s, slot);
+        }
+        2 => character_panel(ui, s, slot),
+        3 => vehicle_panel(ui, s, slot, time),
+        _ => {
+            position_panel(ui, s, time);
+            ui.add_space(GAP);
+            contract_panel(ui, s, slot);
+        }
+    });
+}
+
 // ============================================================ layout helpers
 
 /// Where a panel of a [`hud_row`] starts and how tall the row wants it.
-struct Slot {
+pub(crate) struct Slot {
     top: f32,
     target: f32,
     natural: f32,
+    /// True when `target` is a fixed page height (wide layout) rather than the measured
+    /// tallest panel: panels may then grow their content to fill it.
+    fixed: bool,
+}
+
+impl Slot {
+    /// A slot that does not stretch (for panels stacked above the last one of a column).
+    pub(crate) fn loose(ui: &Ui) -> Self {
+        Slot { top: ui.cursor().top(), target: 0.0, natural: 0.0, fixed: false }
+    }
+
+    /// True in the wide layout, where the slot height is fixed by the screen.
+    pub(crate) fn fixed(&self) -> bool {
+        self.fixed
+    }
+
+    /// Height still free in the slot below the cursor (0 when the slot does not stretch).
+    pub(crate) fn remaining(&self, ui: &Ui) -> f32 {
+        if self.target > 0.0 {
+            (self.target - (ui.cursor().top() - self.top) - PANEL_BOTTOM).max(0.0)
+        } else {
+            0.0
+        }
+    }
 }
 
 impl Slot {
     /// Call at the very end of a panel body: records the natural height and stretches the
     /// panel to the row height so every panel of the row lines up.
-    fn fill(&mut self, ui: &mut Ui) {
+    pub(crate) fn fill(&mut self, ui: &mut Ui) {
         self.natural = ui.min_rect().bottom() - self.top + PANEL_BOTTOM;
         // `set_min_height` extends from the cursor, which sits one item spacing below the
         // last widget.
@@ -62,15 +115,100 @@ impl Slot {
 
 impl Slot {
     /// Ends a panel body with a widget that stretches to the row height (at least `min_h`).
-    fn fill_with(&mut self, ui: &mut Ui, min_h: f32, add: impl FnOnce(&mut Ui, f32)) {
+    pub(crate) fn fill_with(&mut self, ui: &mut Ui, min_h: f32, add: impl FnOnce(&mut Ui, f32)) {
         let used = ui.cursor().top() - self.top + PANEL_BOTTOM;
         self.natural = used + min_h;
         add(ui, (self.target - used).max(min_h));
     }
 }
 
+/// Height left below the cursor for a wide (Xeneon Edge) page body so it fits on screen
+/// without scrolling (accounts for the central panel margin and the page's trailing space).
+pub(crate) fn wide_fit_height(ui: &Ui) -> f32 {
+    (ui.ctx().content_rect().bottom() - ui.cursor().top() - 24.0).max(280.0)
+}
+
+/// One row of weighted columns whose last panels stretch to exactly `height` (wide layout).
+pub(crate) fn wide_row(ui: &mut Ui, weights: &[f32], height: f32, mut add: impl FnMut(&mut Ui, usize, &mut Slot)) {
+    let total_w: f32 = weights.iter().sum();
+    let usable = ui.available_width() - GAP * (weights.len() as f32 - 1.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        for (i, w) in weights.iter().enumerate() {
+            let col_w = (usable * w / total_w).floor();
+            ui.allocate_ui_with_layout(Vec2::new(col_w, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(col_w);
+                let mut slot = Slot { top: ui.cursor().top(), target: height, natural: 0.0, fixed: true };
+                add(ui, i, &mut slot);
+            });
+        }
+    });
+}
+
+/// [`widgets::history_plot`] with a caller-chosen chart height (wide layout fills columns).
+pub(crate) fn history_plot_h(
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    h: &History,
+    color: Color32,
+    unit: &'static str,
+    height: f32,
+) {
+    use egui_plot::{Line, Plot, PlotPoints};
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .font(theme::font_bold(12.5))
+                .color(theme::MUTED)
+                .extra_letter_spacing(0.8),
+        );
+        if let Some(v) = h.last() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(format!("{v:.1} {unit}")).font(theme::font_mono(14.0)).color(color));
+            });
+        }
+    });
+    let points = h.as_vec();
+    let bg = ui.painter().add(Shape::Noop);
+    let resp = Plot::new(id)
+        .height(height)
+        .allow_zoom(false)
+        .allow_drag(false)
+        .allow_scroll(false)
+        .allow_boxed_zoom(false)
+        .allow_double_click_reset(false)
+        .show_background(false)
+        .show_x(false)
+        .include_y(0.0)
+        .set_margin_fraction(Vec2::new(0.0, 0.12))
+        .x_axis_formatter(|m, _| fmt::fmt_secs(m.value))
+        .y_axis_min_width(36.0)
+        .cursor_color(alpha(theme::PRIMARY, 0.5))
+        .label_formatter(move |pos| {
+            let p = match pos {
+                egui_plot::HoverPosition::NearDataPoint { position, .. } => *position,
+                egui_plot::HoverPosition::Elsewhere { position } => *position,
+            };
+            Some(format!("{:.1} {unit}\nt = {}", p.y, fmt::fmt_secs(p.x)))
+        })
+        .show(ui, |p| {
+            if !points.is_empty() {
+                p.line(Line::new(title.to_string(), PlotPoints::from(points)).color(color).width(1.8).fill(0.0).fill_alpha(0.12));
+            }
+        });
+    let rect = resp.response.rect;
+    ui.painter().set(
+        bg,
+        Shape::Vec(vec![
+            Shape::rect_filled(rect, 0.0, Color32::from_rgba_premultiplied(2, 8, 14, 140)),
+            Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, alpha(theme::LINE, 0.6)), egui::StrokeKind::Inside),
+        ]),
+    );
+}
+
 /// One row of weighted columns with equal panel heights; stacks when narrower than `min_total`.
-fn hud_row(
+pub(crate) fn hud_row(
     ui: &mut Ui,
     id: &str,
     weights: &[f32],
@@ -81,7 +219,7 @@ fn hud_row(
     let id = ui.scope_id().with(id);
     if avail < min_total {
         for i in 0..weights.len() {
-            let mut slot = Slot { top: ui.cursor().top(), target: 0.0, natural: 0.0 };
+            let mut slot = Slot { top: ui.cursor().top(), target: 0.0, natural: 0.0, fixed: false };
             add(ui, i, &mut slot);
             ui.add_space(GAP);
         }
@@ -97,7 +235,7 @@ fn hud_row(
             let col_w = (usable * w / total_w).floor();
             ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(col_w);
-                let mut slot = Slot { top: ui.cursor().top(), target, natural: 0.0 };
+                let mut slot = Slot { top: ui.cursor().top(), target, natural: 0.0, fixed: false };
                 add(ui, i, &mut slot);
                 let nat = if slot.natural > 0.0 { slot.natural } else { ui.min_rect().height() };
                 max_nat = max_nat.max(nat);
@@ -756,11 +894,13 @@ fn events_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
             widgets::placeholder(ui, "Aucun événement pour l'instant");
         }
         let width = ui.available_width();
-        for (i, e) in s.events.iter().rev().take(7).enumerate() {
+        let row_step = 26.0 + ui.spacing().item_spacing.y;
+        let rows = if slot.fixed { ((slot.remaining(ui) / row_step).floor() as usize).clamp(7, 30) } else { 7 };
+        for (i, e) in s.events.iter().rev().take(rows).enumerate() {
             let (label, color) = kind_style(e.kind);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::hover());
             let p = ui.painter_at(rect);
-            let fade = 1.0 - i as f32 * 0.09;
+            let fade = 1.0 - i as f32 * 0.63 / rows as f32;
             if i == 0 {
                 theme::horizontal_gradient(&p, rect, alpha(color, 0.12), Color32::TRANSPARENT);
             } else if i % 2 == 0 {
@@ -800,6 +940,10 @@ fn trends_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
             ("Coque", &s.hull, theme::ACCENT, "%"),
             ("Facteur G", &s.g_force, theme::VIOLET, "G"),
         ];
+        // Each row = caption + sparkline + 2 px (+ item spacing); stretch the sparklines in the
+        // wide layout.
+        let overhead = 27.0 + 3.0 * ui.spacing().item_spacing.y;
+        let spark_h = if slot.fixed { (slot.remaining(ui) / 4.0 - overhead).clamp(18.0, 110.0) } else { 30.0 };
         for (label, h, color, unit) in rows {
             ui.horizontal(|ui| {
                 caption(ui, label);
@@ -808,7 +952,7 @@ fn trends_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
                     ui.label(RichText::new(txt).font(theme::font_mono(13.5)).color(color));
                 });
             });
-            sparkline(ui, h, color, 30.0);
+            sparkline(ui, h, color, spark_h);
             ui.add_space(2.0);
         }
         slot.fill(ui);

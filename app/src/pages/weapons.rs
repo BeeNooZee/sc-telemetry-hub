@@ -13,18 +13,159 @@ const GAP: f32 = 12.0;
 
 pub fn show(ui: &mut Ui, s: &TelemetryState) {
     let w = data::weapons(s);
+    if widgets::is_wide(ui) {
+        show_wide(ui, s, w);
+        return;
+    }
     header_plate(ui, w);
     ui.add_space(GAP);
 
-    split(ui, 0.6, 860.0, |ui| weapons_card(ui, w), |ui| countermeasures_card(ui, w));
+    split(ui, 0.6, 860.0, |ui| weapons_card(ui, w, None), |ui| countermeasures_card(ui, w, None));
     ui.add_space(GAP);
 
     widgets::responsive_columns(ui, 2, 360.0, |ui, i| match i {
-        0 => settings_card(ui, w),
-        _ => turret_card(ui, s),
+        0 => settings_card(ui, w, None),
+        _ => turret_card(ui, s, None),
     });
 
-    force_feedback_card(ui, s);
+    force_feedback_card(ui, s, None);
+}
+
+// ============================================================ Xeneon Edge (wide) layout
+
+/// Ultra-wide layout (2560x720): one row of four columns that fills the page height.
+fn show_wide(ui: &mut Ui, s: &TelemetryState, w: Option<&WeaponsFrame>) {
+    let top = ui.cursor().top();
+    let bottom = Some(top + widgets::page_height(ui).min(ui.clip_rect().bottom() - top) - 2.0);
+    wide_row(ui, &[1.05, 1.2, 0.95, 1.0], |ui, col| match col {
+        0 => {
+            header_plate_wide(ui, w);
+            ui.add_space(GAP);
+            settings_card(ui, w, bottom);
+        }
+        1 => weapons_card(ui, w, bottom),
+        2 => {
+            countermeasures_card(ui, w, None);
+            ui.add_space(GAP);
+            turret_card(ui, s, bottom);
+        }
+        _ => force_feedback_card(ui, s, bottom),
+    });
+}
+
+/// Side-by-side columns with relative widths.
+fn wide_row(ui: &mut Ui, weights: &[f32], mut add: impl FnMut(&mut Ui, usize)) {
+    let avail = ui.available_width();
+    let total: f32 = weights.iter().sum();
+    let free = avail - GAP * (weights.len() as f32 - 1.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        for (i, wt) in weights.iter().enumerate() {
+            let cw = (free * wt / total).floor();
+            ui.allocate_ui_with_layout(Vec2::new(cw, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(cw);
+                add(ui, i);
+            });
+        }
+    });
+}
+
+/// Inside a panel body: grow the body so the panel ends at `bottom` (panel bottom margin = 12).
+fn fill_to(ui: &mut Ui, bottom: Option<f32>) {
+    if let Some(b) = bottom {
+        let h = b - 12.0 - ui.cursor().top();
+        if h > 0.0 {
+            ui.set_min_height(h);
+        }
+    }
+}
+
+/// Header plate compacted into a column: preset block + name, then a 2x2 grid of chips.
+fn header_plate_wide(ui: &mut Ui, w: Option<&WeaponsFrame>) {
+    let Some(w) = w else {
+        plate(ui, theme::MUTED, |ui| {
+            ui.horizontal(|ui| {
+                reticle_icon(ui, 64.0, theme::MUTED, true);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(caps("Contrôle de tir · hors ligne", 12.0, theme::MUTED));
+                    ui.label(RichText::new("ARMES INACTIVES").font(theme::font_display(20.0)).color(theme::TEXT_BRIGHT).extra_letter_spacing(2.0));
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new("Aucune commande d'armes disponible : prenez un poste pilote ou une tourelle.").color(theme::MUTED));
+        });
+        return;
+    };
+    plate(ui, theme::ACCENT, |ui| {
+        let aw = ui.available_width();
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(74.0, 68.0), Sense::hover());
+            let p = ui.painter();
+            let pts = widgets::chamfer(r, 10.0);
+            p.add(Shape::convex_polygon(pts.clone(), alpha(theme::ACCENT, 0.12), Stroke::NONE));
+            p.add(Shape::closed_line(pts, Stroke::new(1.5, theme::ACCENT)));
+            p.text(r.center_top() + Vec2::new(0.0, 7.0), Align2::CENTER_TOP, "PRESET", theme::font_bold(10.5), alpha(theme::ACCENT, 0.8));
+            p.text(r.center() + Vec2::new(0.0, 7.0), Align2::CENTER_CENTER, format!("{:02}", w.preset_index + 1), theme::font_mono(32.0), theme::ACCENT);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new("CONTRÔLE DE TIR").font(theme::font_mono(12.0)).color(alpha(theme::ACCENT, 0.8)));
+                let name = if w.preset_name.is_empty() { "—" } else { w.preset_name.as_str() };
+                let upper = name.to_uppercase();
+                let room = ui.available_width();
+                let mut size = 24.0;
+                while size > 15.0 {
+                    let gw = ui.painter().layout_no_wrap(upper.clone(), theme::font_display(size), theme::TEXT_BRIGHT).size().x
+                        + upper.chars().count() as f32 * 2.0;
+                    if gw <= room {
+                        break;
+                    }
+                    size -= 1.0;
+                }
+                ui.label(RichText::new(upper).font(theme::font_display(size)).color(theme::TEXT_BRIGHT).extra_letter_spacing(2.0));
+                ui.label(RichText::new(format!("Préréglage n° {}", w.preset_index + 1)).font(theme::font_mono(13.0)).color(theme::MUTED));
+            });
+        });
+        ui.add_space(8.0);
+        let gap = 8.0;
+        let half = ((aw - gap) / 2.0).floor();
+        let n = w.weapons.len();
+        let powered = w.weapons.iter().filter(|x| x.is_powered).count();
+        let ready = w.weapons.iter().filter(|x| x.ready_to_fire).count();
+        let inp = w.weapons.iter().filter(|x| x.contained_in_preset).count();
+        let frac = |k: usize| format!("{k}/{n}");
+        let tone = |k: usize| if n == 0 { theme::MUTED } else if k == n { theme::GOOD } else if k == 0 { theme::BAD } else { theme::WARN };
+        ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+        ui.horizontal(|ui| {
+            chip_w(ui, half, "Alimentées", &frac(powered), tone(powered));
+            chip_w(ui, half, "Prêtes au tir", &frac(ready), tone(ready));
+        });
+        ui.horizontal(|ui| {
+            chip_w(ui, half, "Dans le préréglage", &frac(inp), theme::ACCENT);
+            match &w.settings {
+                Some(st) => {
+                    let (txt, c) = if st.gimbals_locked { ("VERROUILLÉS", theme::WARN) } else { ("LIBRES", theme::PRIMARY) };
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(half, 60.0), Sense::hover());
+                    let p = ui.painter();
+                    recess(p, r, alpha(c, 0.5));
+                    p.text(r.left_top() + Vec2::new(11.0, 8.0), Align2::LEFT_TOP, "CARDANS", theme::font_bold(11.0), theme::MUTED);
+                    p.text(r.left_bottom() + Vec2::new(11.0, -9.0), Align2::LEFT_BOTTOM, txt, theme::font_bold(17.0), c);
+                }
+                None => chip_w(ui, half, "Cardans", "—", theme::MUTED),
+            }
+        });
+    });
+}
+
+/// [`chip`] with a fixed width.
+fn chip_w(ui: &mut Ui, w: f32, caption: &str, value: &str, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 60.0), Sense::hover());
+    let p = ui.painter();
+    recess(p, r, alpha(color, 0.45));
+    p.text(r.left_top() + Vec2::new(11.0, 8.0), Align2::LEFT_TOP, caption.to_uppercase(), theme::font_bold(11.0), theme::MUTED);
+    p.text(r.left_bottom() + Vec2::new(11.0, -8.0), Align2::LEFT_BOTTOM, value, theme::font_mono(24.0), color);
 }
 
 // ============================================================ helpers
@@ -215,8 +356,9 @@ fn reticle_icon(ui: &mut Ui, size: f32, color: Color32, sweep: bool) {
 
 // ============================================================ weapons list
 
-fn weapons_card(ui: &mut Ui, w: Option<&WeaponsFrame>) {
+fn weapons_card(ui: &mut Ui, w: Option<&WeaponsFrame>, bottom: Option<f32>) {
     widgets::panel_tinted(ui, "Armement", "WPN-01", theme::ACCENT, |ui| {
+        fill_to(ui, bottom);
         let Some(w) = w else {
             widgets::placeholder(ui, "Aucune commande d'armes disponible");
             return;
@@ -307,8 +449,9 @@ fn weapon_row(ui: &mut Ui, i: usize, wp: &WeaponState, t: f64) {
 
 // ============================================================ countermeasures
 
-fn countermeasures_card(ui: &mut Ui, w: Option<&WeaponsFrame>) {
+fn countermeasures_card(ui: &mut Ui, w: Option<&WeaponsFrame>, bottom: Option<f32>) {
     widgets::panel_tinted(ui, "Contre-mesures", "CMS-02", theme::WARN, |ui| {
+        fill_to(ui, bottom);
         let Some(w) = w else {
             widgets::placeholder(ui, "Indisponible");
             return;
@@ -396,8 +539,9 @@ fn magazine(ui: &mut Ui, label: &str, amount: u32, cap: u32, color: Color32) {
 
 // ============================================================ settings & turret
 
-fn settings_card(ui: &mut Ui, w: Option<&WeaponsFrame>) {
+fn settings_card(ui: &mut Ui, w: Option<&WeaponsFrame>, bottom: Option<f32>) {
     widgets::panel(ui, "Réglages des armes", "CFG-03", |ui| {
+        fill_to(ui, bottom);
         let Some(st) = w.and_then(|w| w.settings.as_ref()) else {
             widgets::placeholder(ui, "Indisponible");
             return;
@@ -413,7 +557,8 @@ fn settings_card(ui: &mut Ui, w: Option<&WeaponsFrame>) {
             ("Cardans verrouillés", st.gimbals_locked),
         ];
         let avail = ui.available_width();
-        let per_row = if avail > 380.0 { 2 } else { 1 };
+        // Two tiles per row need ~260 px each (long French labels).
+        let per_row = if avail > 380.0 && (bottom.is_none() || avail > 530.0) { 2 } else { 1 };
         let gap = 6.0;
         let tw = (avail - gap * (per_row as f32 - 1.0)) / per_row as f32;
         for row in items.chunks(per_row) {
@@ -441,10 +586,11 @@ fn toggle_tile(ui: &mut Ui, w: f32, name: &str, on: bool) {
     p.text(r.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, if on { "ON" } else { "OFF" }, theme::font_mono(11.5), if on { theme::GOOD } else { alpha(theme::MUTED, 0.7) });
 }
 
-fn turret_card(ui: &mut Ui, s: &TelemetryState) {
+fn turret_card(ui: &mut Ui, s: &TelemetryState, bottom: Option<f32>) {
     let t = data::turret(s);
     let accent = if t.is_some() { theme::PRIMARY } else { theme::MUTED };
     widgets::panel_tinted(ui, "Tourelle", "TUR-04", accent, |ui| {
+        fill_to(ui, bottom);
         ui.horizontal(|ui| {
             let size = 120.0;
             turret_scope(ui, size, t.is_some());
@@ -506,24 +652,27 @@ fn turret_scope(ui: &mut Ui, size: f32, active: bool) {
 
 // ============================================================ force feedback
 
-fn force_feedback_card(ui: &mut Ui, s: &TelemetryState) {
+fn force_feedback_card(ui: &mut Ui, s: &TelemetryState, bottom: Option<f32>) {
     widgets::panel_tinted(ui, "Retour de force", "HFB-05", theme::VIOLET, |ui| {
+        fill_to(ui, bottom);
         let Some(ff) = data::force_feedback(s) else {
             widgets::placeholder(ui, "Aucune donnée de retour de force");
             return;
         };
+        // Wide layout: the three blocks are stacked in a narrow column, so make them shorter.
+        let (vu_h, scope_max) = if bottom.is_some() { (128.0, 120.0) } else { (176.0, 150.0) };
         widgets::responsive_columns(ui, 3, 300.0, |ui, i| match i {
             0 => {
                 section_label(ui, "Vibrations");
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 12.0) / 2.0;
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    vu_meter(ui, w, "Recul (tir)", ff.gunfire, theme::BAD);
-                    vu_meter(ui, w, "Vibreur de manche", ff.stick_shaker, theme::WARN);
+                    vu_meter(ui, w, vu_h, "Recul (tir)", ff.gunfire, theme::BAD);
+                    vu_meter(ui, w, vu_h, "Vibreur de manche", ff.stick_shaker, theme::WARN);
                 });
             }
-            1 => axes_block(ui, "Rotation", ff.angular.as_ref(), ["Tangage", "Roulis", "Lacet"]),
-            _ => axes_block(ui, "Translation", ff.linear.as_ref(), ["Latéral", "Longitudinal", "Vertical"]),
+            1 => axes_block(ui, "Rotation", ff.angular.as_ref(), ["Tangage", "Roulis", "Lacet"], scope_max),
+            _ => axes_block(ui, "Translation", ff.linear.as_ref(), ["Latéral", "Longitudinal", "Vertical"], scope_max),
         });
         legend(ui);
     });
@@ -550,9 +699,9 @@ fn legend(ui: &mut Ui) {
 }
 
 /// Vertical segmented level meter with a big value.
-fn vu_meter(ui: &mut Ui, w: f32, label: &str, v: f32, color: Color32) {
+fn vu_meter(ui: &mut Ui, w: f32, h: f32, label: &str, v: f32, color: Color32) {
     let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
-    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 176.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter();
     recess(p, r, alpha(if v > 0.01 { color } else { theme::LINE }, if v > 0.01 { 0.6 } else { 0.8 }));
     p.text(r.center_top() + Vec2::new(0.0, 8.0), Align2::CENTER_TOP, label.to_uppercase(), theme::font_bold(11.0), theme::MUTED);
@@ -575,7 +724,7 @@ fn vu_meter(ui: &mut Ui, w: f32, label: &str, v: f32, color: Color32) {
 }
 
 /// Crosshair envelope (X/Y resistance & damping) plus per-axis bars.
-fn axes_block(ui: &mut Ui, title: &str, a: Option<&FeedbackAxes>, names: [&str; 3]) {
+fn axes_block(ui: &mut Ui, title: &str, a: Option<&FeedbackAxes>, names: [&str; 3], scope_max: f32) {
     section_label(ui, title);
     let Some(a) = a else {
         widgets::placeholder(ui, "—");
@@ -586,7 +735,7 @@ fn axes_block(ui: &mut Ui, title: &str, a: Option<&FeedbackAxes>, names: [&str; 
         .map(|ax| ax.map(|x| (x.resistance.clamp(0.0, 1.0), x.damping.clamp(0.0, 1.0))).unwrap_or((0.0, 0.0)))
         .collect();
     ui.horizontal_top(|ui| {
-        let size = (ui.available_width() * 0.42).clamp(110.0, 150.0);
+        let size = (ui.available_width() * 0.42).clamp(110.0, scope_max);
         crosshair(ui, size, vals[0], vals[1], names);
         ui.add_space(4.0);
         ui.vertical(|ui| {

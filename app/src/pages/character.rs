@@ -12,6 +12,10 @@ use crate::{data, fmt};
 
 pub fn show(ui: &mut Ui, s: &TelemetryState) {
     let Some(actor) = data::actor(s) else {
+        if widgets::is_wide(ui) {
+            offline_wide(ui, s);
+            return;
+        }
         widgets::panel_tinted(ui, "Biomoniteur hors ligne", "BIO-00", theme::MUTED, |ui| {
             widgets::placeholder(ui, "Aucun personnage (menu, chargement ou pas encore de données).");
             let r = ecg(ui, 0.0, theme::PRIMARY_DIM, 150.0);
@@ -36,6 +40,11 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
         return;
     };
 
+    if widgets::is_wide(ui) {
+        show_wide(ui, s, actor);
+        return;
+    }
+
     identity_plate(ui, actor);
     ui.add_space(12.0);
 
@@ -43,7 +52,7 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
     let eq3 = fits(avail, 3, 330.0);
     widgets::responsive_columns(ui, 3, 330.0, |ui, i| match i {
         0 => widgets::panel(ui, "Signes vitaux", "BIO-01", |ui| {
-            eq_body(ui, "ch_row_a", eq3, |ui| vitals_panel(ui, actor.vitals.as_ref()))
+            eq_body(ui, "ch_row_a", eq3, |ui| vitals_panel(ui, actor.vitals.as_ref(), 170.0))
         }),
         1 => widgets::panel_tinted(ui, "Cardio", "BIO-02", theme::BAD, |ui| {
             eq_body(ui, "ch_row_a", eq3, |ui| cardio_panel(ui, actor.vitals.as_ref(), s))
@@ -60,6 +69,266 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
     });
 
     charts(ui, s);
+}
+
+// ============================================================ Xeneon Edge (wide) layout
+
+/// Usable bottom of the page in the ultra-wide layout (no vertical scrolling past it).
+fn page_bottom(ui: &Ui) -> f32 {
+    let top = ui.cursor().top();
+    top + widgets::page_height(ui).min(ui.clip_rect().bottom() - top) - 4.0
+}
+
+/// Ultra-wide layout (2560x720): identity + vitals + cardio + environment on a first row,
+/// location + contract + history charts on a second row that fills the page.
+fn show_wide(ui: &mut Ui, s: &TelemetryState, actor: &ActorFrame) {
+    let bottom = page_bottom(ui);
+    let top = ui.cursor().top();
+    let row_a = Fill::Row("chw_a", top);
+    wide_row(ui, &[0.9, 1.0, 1.15, 1.0], |ui, i| match i {
+        0 => identity_wide(ui, actor, row_a),
+        1 => widgets::panel(ui, "Signes vitaux", "BIO-01", |ui| fill_body(ui, row_a, |ui| vitals_panel(ui, actor.vitals.as_ref(), 140.0))),
+        2 => widgets::panel_tinted(ui, "Cardio", "BIO-02", theme::BAD, |ui| {
+            fill_body(ui, row_a, |ui| cardio_panel(ui, actor.vitals.as_ref(), s))
+        }),
+        _ => widgets::panel(ui, "Environnement", "ENV-01", |ui| fill_body(ui, row_a, |ui| env_panel(ui, actor))),
+    });
+    ui.add_space(12.0 - ui.spacing().item_spacing.y);
+    let row_b = Fill::To(bottom);
+    wide_row(ui, &[1.0, 1.1, 2.35], |ui, i| match i {
+        0 => widgets::panel(ui, "Localisation", "NAV-01", |ui| fill_body(ui, row_b, |ui| location_panel(ui, s))),
+        1 => widgets::panel_tinted(ui, "Contrat suivi", "CTR-01", theme::ACCENT, |ui| {
+            fill_body(ui, row_b, |ui| contract_panel(ui, s))
+        }),
+        _ => charts_wide(ui, s, bottom, 4),
+    });
+}
+
+/// Biomonitor offline: banner and flat trace on the left, history charts on the right.
+fn offline_wide(ui: &mut Ui, s: &TelemetryState) {
+    let bottom = page_bottom(ui);
+    wide_row(ui, &[1.0, 1.6], |ui, i| match i {
+        0 => {
+            widgets::panel_tinted(ui, "Biomoniteur hors ligne", "BIO-00", theme::MUTED, |ui| {
+                fill_body(ui, Fill::To(bottom), |ui| {
+                    widgets::placeholder(ui, "Aucun personnage (menu, chargement ou pas encore de données).");
+                    let h = (bottom - ui.cursor().top() - 24.0).clamp(150.0, 420.0);
+                    let r = ecg(ui, 0.0, theme::PRIMARY_DIM, h);
+                    let p = ui.painter();
+                    p.text(r.center() - Vec2::new(0.0, 42.0), Align2::CENTER_CENTER, "EN ATTENTE DE SIGNAL VITAL", theme::font_display(20.0), alpha(theme::PRIMARY, 0.8));
+                    p.text(
+                        r.center() - Vec2::new(0.0, 12.0),
+                        Align2::CENTER_CENTER,
+                        "Le biomoniteur s'activera dès que votre personnage sera chargé en jeu",
+                        theme::font_body(14.0),
+                        theme::MUTED,
+                    );
+                });
+            });
+        }
+        _ => charts_wide(ui, s, bottom, 2),
+    });
+}
+
+/// History charts in `per_row` columns, plot heights sized so the panel ends at `bottom`.
+fn charts_wide(ui: &mut Ui, s: &TelemetryState, bottom: f32, per_row: usize) {
+    let rows = 4usize.div_ceil(per_row) as f32;
+    widgets::panel(ui, "Historique biométrique", "BIO-LOG", |ui| {
+        let top = ui.cursor().top();
+        ui.set_min_height(bottom - 12.0 - top);
+        // responsive_columns adds 12 px after every row (the last one included).
+        let row_h = (bottom - 12.0 - top) / rows - 12.0;
+        let min_col = ((ui.available_width() + 12.0) / per_row as f32 - 13.0).max(1.0);
+        widgets::responsive_columns(ui, 4, min_col, |ui, i| {
+            let until = top + (i / per_row) as f32 * (row_h + 12.0) + row_h;
+            match i {
+                0 => compact_plot(ui, "ch_health", "Santé", &s.health, theme::GOOD, "", until),
+                1 => compact_plot(ui, "ch_o2", "Oxygène", &s.oxygen, theme::SHIELD, "", until),
+                2 => compact_plot(ui, "ch_hr", "Rythme cardiaque", &s.heart_rate, theme::BAD, "bpm", until),
+                _ => compact_plot(ui, "ch_temp", "Température corporelle", &s.body_temp, theme::ACCENT, "°C", until),
+            }
+        });
+    });
+}
+
+/// Identity plate compacted into a column (emblem + name, badges, then status blocks).
+fn identity_wide(ui: &mut Ui, actor: &ActorFrame, fill: Fill) {
+    let st = actor.state.as_ref();
+    let name = st.map(|s| s.player_name.as_str()).filter(|n| !n.is_empty()).unwrap_or("—");
+    let health = actor.vitals.as_ref().and_then(|v| v.health.as_ref()).map(gauge_ratio);
+    let (status, status_c) = match health {
+        None => ("Inconnu", theme::MUTED),
+        Some(h) if h <= 0.0 => ("Signes vitaux nuls", theme::BAD),
+        Some(h) if h < 0.25 => ("Critique", theme::BAD),
+        Some(h) if h < 0.6 => ("Blessé", theme::WARN),
+        Some(_) => ("Opérationnel", theme::GOOD),
+    };
+    let accent = if status_c == theme::BAD { theme::BAD } else { theme::ACCENT };
+    plate(ui, accent, |ui| {
+        fill_body(ui, fill, |ui| {
+            ui.horizontal(|ui| {
+                emblem(ui, name, accent, 64.0);
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(RichText::new("IDENTIFICATION · CITOYEN UEE").font(theme::font_bold(12.0)).color(theme::MUTED).extra_letter_spacing(1.5));
+                    ui.label(RichText::new(name.to_uppercase()).font(theme::font_display(24.0)).color(theme::TEXT_BRIGHT).extra_letter_spacing(2.0));
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                match st {
+                    None => widgets::badge(ui, "État en attente", theme::MUTED),
+                    Some(st) => {
+                        widgets::pill(ui, fmt::label_locomotion(st.locomotion), theme::PRIMARY);
+                        let role = fmt::label_crew_role(st.crew_role);
+                        if role != "—" {
+                            widgets::badge(ui, &format!("Rôle · {role}"), theme::SHIELD);
+                        }
+                        if !st.seat_name.is_empty() {
+                            widgets::badge(ui, &format!("Siège · {}", st.seat_name), theme::PRIMARY);
+                        }
+                        if let Some(m) = st.operator_mode {
+                            let c = if fmt::label_operator_mode(m) == "Combat" { theme::BAD } else { theme::VIOLET };
+                            widgets::badge(ui, &format!("Mode · {}", fmt::label_operator_mode(m)), c);
+                        }
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            hsep(ui);
+            header_block(ui, "Statut", |ui| {
+                ui.horizontal(|ui| {
+                    widgets::led_dot(ui, status_c, status_c != theme::GOOD);
+                    ui.label(RichText::new(status.to_uppercase()).font(theme::font_bold(18.0)).color(status_c).extra_letter_spacing(1.0));
+                });
+            });
+            hsep(ui);
+            header_block(ui, "CrimeStat", |ui| {
+                let cs = st.map(|s| s.crime_stat).unwrap_or(0);
+                ui.horizontal(|ui| {
+                    crime_stars(ui, cs);
+                    let c = if cs > 0 { theme::BAD } else { theme::GOOD };
+                    ui.label(RichText::new(cs.to_string()).font(theme::font_mono(20.0)).color(c));
+                });
+            });
+            hsep(ui);
+            header_block(ui, "Solde", |ui| {
+                let v = st.map(|s| fmt::fmt_uec(s.uec_balance)).unwrap_or_else(|| "—".into());
+                ui.label(RichText::new(v).font(theme::font_mono(24.0)).color(theme::ACCENT));
+            });
+        });
+    });
+}
+
+fn hsep(ui: &mut Ui) {
+    ui.add_space(2.0);
+    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    theme::horizontal_gradient(ui.painter(), line, theme::LINE_BRIGHT, Color32::TRANSPARENT);
+    ui.add_space(2.0);
+}
+
+/// How a wide-layout panel body is stretched.
+#[derive(Clone, Copy)]
+enum Fill {
+    /// Match the tallest panel of the row `key` that starts at `top` (measured on the previous pass).
+    Row(&'static str, f32),
+    /// End the panel at this y coordinate.
+    To(f32),
+}
+
+/// Panel / plate body stretched according to `fill` (both have a 12 px bottom margin).
+fn fill_body(ui: &mut Ui, fill: Fill, body: impl FnOnce(&mut Ui)) {
+    match fill {
+        Fill::To(bottom) => {
+            let h = bottom - 12.0 - ui.cursor().top();
+            if h > 0.0 {
+                ui.set_min_height(h);
+            }
+            body(ui);
+        }
+        Fill::Row(key, top) => {
+            let id = egui::Id::unique(("chw_fill", key));
+            let pass = ui.ctx().cumulative_pass_nr();
+            let (p, cur, prev): (u64, f32, f32) = ui.data(|d| d.get_temp(id)).unwrap_or((pass, 0.0, 0.0));
+            let (cur, prev) = if p != pass { (0.0, cur) } else { (cur, prev) };
+            let h = top + prev - 12.0 - ui.cursor().top();
+            if h > 0.0 {
+                ui.set_min_height(h);
+            }
+            let natural = ui.scope(body).response.rect.bottom();
+            let used = natural + 12.0 - top;
+            ui.data_mut(|d| d.insert_temp(id, (pass, cur.max(used), prev)));
+        }
+    }
+}
+
+/// Side-by-side columns with relative widths.
+fn wide_row(ui: &mut Ui, weights: &[f32], mut add: impl FnMut(&mut Ui, usize)) {
+    let gap = 12.0;
+    let avail = ui.available_width();
+    let total: f32 = weights.iter().sum();
+    let free = avail - gap * (weights.len() as f32 - 1.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (i, w) in weights.iter().enumerate() {
+            let cw = (free * w / total).floor();
+            ui.allocate_ui_with_layout(Vec2::new(cw, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(cw);
+                add(ui, i);
+            });
+        }
+    });
+}
+
+/// [`widgets::history_plot`] whose plot ends at the y coordinate `until` (wide layout).
+fn compact_plot(ui: &mut Ui, id: &str, title: &str, h: &sc_core::History, color: Color32, unit: &'static str, until: f32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title.to_uppercase()).font(theme::font_bold(12.5)).color(theme::MUTED).extra_letter_spacing(0.8));
+        if let Some(v) = h.last() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("{v:.1} {unit}")).font(theme::font_mono(14.0)).color(color));
+            });
+        }
+    });
+    let points = h.as_vec();
+    let height = (until - ui.cursor().top()).max(50.0);
+    let bg = ui.painter().add(Shape::Noop);
+    let resp = egui_plot::Plot::new(id)
+        .height(height)
+        .allow_zoom(false)
+        .allow_drag(false)
+        .allow_scroll(false)
+        .allow_boxed_zoom(false)
+        .allow_double_click_reset(false)
+        .show_background(false)
+        .show_x(false)
+        .include_y(0.0)
+        .set_margin_fraction(Vec2::new(0.0, 0.12))
+        .x_axis_formatter(|m, _| fmt::fmt_secs(m.value))
+        .y_axis_min_width(36.0)
+        .cursor_color(alpha(theme::PRIMARY, 0.5))
+        .label_formatter(move |pos| {
+            let p = match pos {
+                egui_plot::HoverPosition::NearDataPoint { position, .. } => *position,
+                egui_plot::HoverPosition::Elsewhere { position } => *position,
+            };
+            Some(format!("{:.1} {unit}\nt = {}", p.y, fmt::fmt_secs(p.x)))
+        })
+        .show(ui, |p| {
+            if !points.is_empty() {
+                p.line(egui_plot::Line::new(title.to_string(), egui_plot::PlotPoints::from(points)).color(color).width(1.8).fill(0.0).fill_alpha(0.12));
+            }
+        });
+    let rect = resp.response.rect;
+    ui.painter().set(
+        bg,
+        Shape::Vec(vec![
+            Shape::rect_filled(rect, 0.0, Color32::from_rgba_premultiplied(2, 8, 14, 140)),
+            Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, alpha(theme::LINE, 0.6)), egui::StrokeKind::Inside),
+        ]),
+    );
 }
 
 // ============================================================ identity
@@ -282,13 +551,13 @@ fn crime_stars(ui: &mut Ui, n: u32) {
 
 // ============================================================ vitals
 
-fn vitals_panel(ui: &mut Ui, v: Option<&ActorVitals>) {
+fn vitals_panel(ui: &mut Ui, v: Option<&ActorVitals>, max_arc: f32) {
     let Some(v) = v else {
         widgets::placeholder(ui, "En attente de données…");
         return;
     };
     let w = ui.available_width();
-    let size = ((w - 16.0) / 2.0).min(170.0);
+    let size = ((w - 16.0) / 2.0).min(max_arc);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         ui.add_space(((w - 2.0 * size - 16.0) / 2.0).max(0.0));

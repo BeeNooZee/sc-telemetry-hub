@@ -15,6 +15,10 @@ use crate::{data, fmt};
 const GAP: f32 = 12.0;
 
 pub fn show(ui: &mut Ui, s: &TelemetryState) {
+    if widgets::is_wide(ui) {
+        show_wide(ui, s);
+        return;
+    }
     let Some(v) = data::vehicle(s) else {
         no_vehicle(ui);
         ui.add_space(GAP);
@@ -30,26 +34,203 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
         0.58,
         900.0,
         |ui| {
-            instruments_card(ui, s, v);
+            instruments_card(ui, s, v, None);
             ui.add_space(GAP);
-            flight_state_card(ui, s, v);
+            flight_state_card(ui, s, v, None);
         },
         |ui| {
             annunciator_card(ui, v);
             ui.add_space(GAP);
-            shields_card(ui, v);
+            shields_card(ui, v, None);
         },
     );
     ui.add_space(GAP);
 
     widgets::responsive_columns(ui, 2, 360.0, |ui, i| match i {
         0 => power_card(ui, v),
-        _ => quantum_card(ui, v),
+        _ => quantum_card(ui, v, None),
     });
 
-    ifcs_card(ui, v);
+    ifcs_card(ui, v, None);
     ui.add_space(GAP);
     charts(ui, s);
+}
+
+// ============================================================ Xeneon Edge (wide) layout
+
+/// Ultra-wide layout (2560x720): one row of six columns sized to fit the page height.
+fn show_wide(ui: &mut Ui, s: &TelemetryState) {
+    let top = ui.cursor().top();
+    let bottom = top + widgets::page_height(ui).min(ui.clip_rect().bottom() - top) - 4.0;
+    let Some(v) = data::vehicle(s) else {
+        no_vehicle(ui);
+        ui.add_space(GAP);
+        let until = bottom - 14.0;
+        widgets::panel(ui, "Historique de vol", "REC-08", |ui| {
+            fill_to(ui, Some(bottom));
+            wide_row(ui, &[1.0; 5], |ui, i| chart(ui, s, i, until));
+        });
+        return;
+    };
+    wide_row(ui, &[1.05, 1.35, 1.25, 1.05, 1.1, 0.95], |ui, col| match col {
+        0 => {
+            header_plate_wide(ui, v);
+            ui.add_space(GAP);
+            flight_state_card(ui, s, v, Some(bottom));
+        }
+        1 => instruments_card(ui, s, v, Some(bottom)),
+        2 => {
+            annunciator_card(ui, v);
+            ui.add_space(GAP);
+            shields_card(ui, v, Some(bottom));
+        }
+        3 => {
+            power_card(ui, v);
+            ui.add_space(GAP);
+            quantum_card(ui, v, Some(bottom));
+        }
+        4 => ifcs_card(ui, v, Some(bottom)),
+        _ => {
+            // Five stacked compact charts filling the column.
+            widgets::panel(ui, "Historique de vol", "REC-08", |ui| {
+                fill_to(ui, Some(bottom));
+                for i in 0..5 {
+                    if i > 0 {
+                        ui.add_space(4.0);
+                    }
+                    // Share what is left between the remaining charts.
+                    let left = bottom - 12.0 - ui.cursor().top();
+                    let until = ui.cursor().top() + left / (5 - i) as f32 - 4.0;
+                    chart(ui, s, i, until);
+                }
+            });
+        }
+    });
+}
+
+/// Inside a panel body: grow the body so the panel ends at `bottom` (panel bottom margin = 12).
+fn fill_to(ui: &mut Ui, bottom: Option<f32>) {
+    if let Some(b) = bottom {
+        let h = b - 12.0 - ui.cursor().top();
+        if h > 0.0 {
+            ui.set_min_height(h);
+        }
+    }
+}
+
+/// Side-by-side columns with relative widths.
+fn wide_row(ui: &mut Ui, weights: &[f32], mut add: impl FnMut(&mut Ui, usize)) {
+    let avail = ui.available_width();
+    let total: f32 = weights.iter().sum();
+    let free = avail - GAP * (weights.len() as f32 - 1.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        for (i, w) in weights.iter().enumerate() {
+            let cw = (free * w / total).floor();
+            ui.allocate_ui_with_layout(Vec2::new(cw, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(cw);
+                add(ui, i);
+            });
+        }
+    });
+}
+
+/// Header plate compacted into a column: title block then a grid of status chips.
+fn header_plate_wide(ui: &mut Ui, v: &VehicleState) {
+    plate(ui, theme::PRIMARY, |ui| {
+        let w = ui.available_width();
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(format!("VÉHICULE ACTIF · {}", fmt::label_vehicle_type(v.r#type).to_uppercase())).font(theme::font_mono(12.0)).color(alpha(theme::PRIMARY, 0.75)));
+        let name = if v.name.is_empty() { v.class_name.as_str() } else { v.name.as_str() };
+        let upper = name.to_uppercase();
+        // Shrink the display font until the name fits the column.
+        let mut size = 26.0;
+        while size > 16.0 {
+            let gw = ui.painter().layout_no_wrap(upper.clone(), theme::font_display(size), theme::TEXT_BRIGHT).size().x
+                + upper.chars().count() as f32 * 2.0;
+            if gw <= w {
+                break;
+            }
+            size -= 1.0;
+        }
+        ui.label(RichText::new(upper).font(theme::font_display(size)).color(theme::TEXT_BRIGHT).extra_letter_spacing(2.0));
+        ui.horizontal_wrapped(|ui| {
+            if !v.manufacturer.is_empty() {
+                ui.label(caps(&v.manufacturer, 13.5, theme::ACCENT));
+                ui.label(RichText::new("·").color(theme::MUTED));
+            }
+            ui.label(RichText::new(&v.class_name).font(theme::font_mono(13.0)).color(theme::MUTED));
+        });
+        ui.add_space(8.0);
+        let gap = 8.0;
+        let half = ((w - gap) / 2.0).floor();
+        ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+        ui.horizontal(|ui| {
+            hull_chip(ui, v, half);
+            mode_block(ui, v, half);
+        });
+        ui.horizontal(|ui| doors_chip(ui, v, w));
+        ui.horizontal(|ui| lights_chip(ui, v, w));
+    });
+}
+
+fn chart(ui: &mut Ui, s: &TelemetryState, i: usize, until: f32) {
+    match i {
+        0 => compact_plot(ui, "v_speed", "Vitesse", &s.speed, theme::PRIMARY, "m/s", until),
+        1 => compact_plot(ui, "v_alt", "Altitude", &s.altitude, theme::VIOLET, "m", until),
+        2 => compact_plot(ui, "v_g", "Facteur de charge", &s.g_force, theme::WARN, "G", until),
+        3 => compact_plot(ui, "v_shields", "Boucliers", &s.shields, theme::SHIELD, "", until),
+        _ => compact_plot(ui, "v_hull", "Coque", &s.hull, theme::GOOD, "", until),
+    }
+}
+
+/// [`widgets::history_plot`] whose plot ends at the y coordinate `until` (wide layout).
+fn compact_plot(ui: &mut Ui, id: &str, title: &str, h: &sc_core::History, color: Color32, unit: &'static str, until: f32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title.to_uppercase()).font(theme::font_bold(12.5)).color(theme::MUTED).extra_letter_spacing(0.8));
+        if let Some(v) = h.last() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(format!("{v:.1} {unit}")).font(theme::font_mono(14.0)).color(color));
+            });
+        }
+    });
+    let points = h.as_vec();
+    let height = (until - ui.cursor().top()).max(50.0);
+    let bg = ui.painter().add(Shape::Noop);
+    let resp = egui_plot::Plot::new(id)
+        .height(height)
+        .allow_zoom(false)
+        .allow_drag(false)
+        .allow_scroll(false)
+        .allow_boxed_zoom(false)
+        .allow_double_click_reset(false)
+        .show_background(false)
+        .show_x(false)
+        .include_y(0.0)
+        .set_margin_fraction(Vec2::new(0.0, 0.12))
+        .x_axis_formatter(|m, _| fmt::fmt_secs(m.value))
+        .y_axis_min_width(36.0)
+        .cursor_color(alpha(theme::PRIMARY, 0.5))
+        .label_formatter(move |pos| {
+            let p = match pos {
+                egui_plot::HoverPosition::NearDataPoint { position, .. } => *position,
+                egui_plot::HoverPosition::Elsewhere { position } => *position,
+            };
+            Some(format!("{:.1} {unit}\nt = {}", p.y, fmt::fmt_secs(p.x)))
+        })
+        .show(ui, |p| {
+            if !points.is_empty() {
+                p.line(egui_plot::Line::new(title.to_string(), egui_plot::PlotPoints::from(points)).color(color).width(1.8).fill(0.0).fill_alpha(0.12));
+            }
+        });
+    let rect = resp.response.rect;
+    ui.painter().set(
+        bg,
+        Shape::Vec(vec![
+            Shape::rect_filled(rect, 0.0, Color32::from_rgba_premultiplied(2, 8, 14, 140)),
+            Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, alpha(theme::LINE, 0.6)), egui::StrokeKind::Inside),
+        ]),
+    );
 }
 
 // ============================================================ layout helpers
@@ -394,50 +575,63 @@ fn header_title(ui: &mut Ui, v: &VehicleState) {
 
 /// Chips in right-to-left order (hull, mode, doors, lights).
 fn header_chips(ui: &mut Ui, v: &VehicleState) {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        // Hull integrity.
-        let hull = v.health;
-        let hc = hull.map(theme::ratio_color).unwrap_or(theme::MUTED);
-        let (r, _) = ui.allocate_exact_size(Vec2::new(150.0, 64.0), Sense::hover());
-        let p = ui.painter();
-        recess(p, r, alpha(hc, 0.5));
-        p.text(r.left_top() + Vec2::new(10.0, 7.0), Align2::LEFT_TOP, "INTÉGRITÉ COQUE", theme::font_bold(11.5), theme::MUTED);
-        let txt = hull.map(|h| format!("{:.0}", h * 100.0)).unwrap_or_else(|| "—".into());
-        let g = p.layout_no_wrap(txt, theme::font_mono(28.0), hc);
-        let gp = Pos2::new(r.left() + 10.0, r.bottom() - 10.0 - g.size().y);
-        let gw = g.size().x;
-        p.galley(gp, g, hc);
-        p.text(Pos2::new(gp.x + gw + 3.0, r.bottom() - 13.0), Align2::LEFT_BOTTOM, "%", theme::font_mono(13.0), theme::MUTED);
-        if let Some(h) = hull {
-            let bar = Rect::from_min_max(Pos2::new(r.right() - 12.0, r.top() + 10.0), Pos2::new(r.right() - 7.0, r.bottom() - 10.0));
-            p.rect_filled(bar, 0.0, theme::OFF);
-            let fill = Rect::from_min_max(Pos2::new(bar.left(), bar.bottom() - bar.height() * h.clamp(0.0, 1.0)), bar.right_bottom());
-            p.rect_filled(fill, 0.0, hc);
-        }
+    ui.spacing_mut().item_spacing.x = 10.0;
+    hull_chip(ui, v, 150.0);
 
-        // Master mode.
-        mode_block(ui, v);
+    // Master mode.
+    mode_block(ui, v, 124.0);
 
-        // Status chips.
-        let (dtxt, dcol) = match &v.doors {
-            Some(d) => (
-                format!("{} · {}", fmt::label_door_open(d.open_state), fmt::label_door_lock(d.lock_state)),
-                theme::PRIMARY,
-            ),
-            None => ("—".into(), theme::MUTED),
-        };
-        status_chip(ui, ChipIcon::Door, "Portes", &dtxt, dcol);
-        status_chip(
-            ui,
-            ChipIcon::Light,
-            "Feux extérieurs",
-            fmt::on_off(v.lights_enabled),
-            if v.lights_enabled { theme::ACCENT } else { theme::MUTED },
-        );
+    // Status chips.
+    doors_chip(ui, v, 0.0);
+    lights_chip(ui, v, 0.0);
 }
 
-fn mode_block(ui: &mut Ui, v: &VehicleState) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(124.0, 64.0), Sense::hover());
+/// Hull integrity readout with a vertical bar.
+fn hull_chip(ui: &mut Ui, v: &VehicleState, w: f32) {
+    let hull = v.health;
+    let hc = hull.map(theme::ratio_color).unwrap_or(theme::MUTED);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::hover());
+    let p = ui.painter();
+    recess(p, r, alpha(hc, 0.5));
+    p.text(r.left_top() + Vec2::new(10.0, 7.0), Align2::LEFT_TOP, "INTÉGRITÉ COQUE", theme::font_bold(11.5), theme::MUTED);
+    let txt = hull.map(|h| format!("{:.0}", h * 100.0)).unwrap_or_else(|| "—".into());
+    let g = p.layout_no_wrap(txt, theme::font_mono(28.0), hc);
+    let gp = Pos2::new(r.left() + 10.0, r.bottom() - 10.0 - g.size().y);
+    let gw = g.size().x;
+    p.galley(gp, g, hc);
+    p.text(Pos2::new(gp.x + gw + 3.0, r.bottom() - 13.0), Align2::LEFT_BOTTOM, "%", theme::font_mono(13.0), theme::MUTED);
+    if let Some(h) = hull {
+        let bar = Rect::from_min_max(Pos2::new(r.right() - 12.0, r.top() + 10.0), Pos2::new(r.right() - 7.0, r.bottom() - 10.0));
+        p.rect_filled(bar, 0.0, theme::OFF);
+        let fill = Rect::from_min_max(Pos2::new(bar.left(), bar.bottom() - bar.height() * h.clamp(0.0, 1.0)), bar.right_bottom());
+        p.rect_filled(fill, 0.0, hc);
+    }
+}
+
+fn doors_chip(ui: &mut Ui, v: &VehicleState, min_w: f32) {
+    let (dtxt, dcol) = match &v.doors {
+        Some(d) => (
+            format!("{} · {}", fmt::label_door_open(d.open_state), fmt::label_door_lock(d.lock_state)),
+            theme::PRIMARY,
+        ),
+        None => ("—".into(), theme::MUTED),
+    };
+    status_chip(ui, ChipIcon::Door, "Portes", &dtxt, dcol, min_w);
+}
+
+fn lights_chip(ui: &mut Ui, v: &VehicleState, min_w: f32) {
+    status_chip(
+        ui,
+        ChipIcon::Light,
+        "Feux extérieurs",
+        fmt::on_off(v.lights_enabled),
+        if v.lights_enabled { theme::ACCENT } else { theme::MUTED },
+        min_w,
+    );
+}
+
+fn mode_block(ui: &mut Ui, v: &VehicleState, w: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::hover());
     let t = time_now(ui);
     let p = ui.painter();
     let (label, spooled, color) = match &v.master_mode {
@@ -471,10 +665,10 @@ enum ChipIcon {
     Door,
 }
 
-fn status_chip(ui: &mut Ui, icon: ChipIcon, caption: &str, value: &str, color: Color32) {
+fn status_chip(ui: &mut Ui, icon: ChipIcon, caption: &str, value: &str, color: Color32, min_w: f32) {
     let font = theme::font_bold(13.0);
     let vg = ui.painter().layout_no_wrap(value.to_uppercase(), font, color);
-    let w = (vg.size().x + 52.0).max(120.0);
+    let w = (vg.size().x + 52.0).max(120.0).max(min_w);
     let (r, _) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::hover());
     let p = ui.painter();
     recess(p, r, alpha(color, 0.45));
@@ -504,8 +698,9 @@ fn status_chip(ui: &mut Ui, icon: ChipIcon, caption: &str, value: &str, color: C
 
 // ============================================================ flight instruments
 
-fn instruments_card(ui: &mut Ui, s: &TelemetryState, v: &VehicleState) {
+fn instruments_card(ui: &mut Ui, s: &TelemetryState, v: &VehicleState, bottom: Option<f32>) {
     widgets::panel(ui, "Instruments de vol", "NAV-01", |ui| {
+        fill_to(ui, bottom);
         let Some(i) = data::instruments(s) else {
             widgets::placeholder(ui, "Instruments indisponibles");
             return;
@@ -753,8 +948,9 @@ fn annunciator_cell(ui: &mut Ui, w: f32, code: &str, name: &str, short: &str, st
 
 // ============================================================ shields & hull
 
-fn shields_card(ui: &mut Ui, v: &VehicleState) {
+fn shields_card(ui: &mut Ui, v: &VehicleState, bottom: Option<f32>) {
     widgets::panel_tinted(ui, "Boucliers & coque", "DEF-03", theme::SHIELD, |ui| {
+        fill_to(ui, bottom);
         match &v.shields {
             None => widgets::placeholder(ui, "Ce véhicule n'a pas de boucliers"),
             Some(sh) => {
@@ -815,8 +1011,9 @@ fn face_row(ui: &mut Ui, name: &str, f: f32) {
 
 // ============================================================ flight state / power / quantum
 
-fn flight_state_card(ui: &mut Ui, s: &TelemetryState, v: &VehicleState) {
+fn flight_state_card(ui: &mut Ui, s: &TelemetryState, v: &VehicleState, bottom: Option<f32>) {
     widgets::panel(ui, "État de vol", "FLT-04", |ui| {
+        fill_to(ui, bottom);
         let Some(st) = v.flight.as_ref().and_then(|f| f.state.as_ref()) else {
             widgets::placeholder(ui, "Indisponible");
             return;
@@ -907,8 +1104,9 @@ fn power_card(ui: &mut Ui, v: &VehicleState) {
     });
 }
 
-fn quantum_card(ui: &mut Ui, v: &VehicleState) {
+fn quantum_card(ui: &mut Ui, v: &VehicleState, bottom: Option<f32>) {
     widgets::panel_tinted(ui, "Voyage quantique", "QDR-06", theme::VIOLET, |ui| {
+        fill_to(ui, bottom);
         let Some(q) = &v.quantum_travel else {
             widgets::placeholder(ui, "Pas de moteur quantique");
             return;
@@ -1012,8 +1210,9 @@ fn progress_line(ui: &mut Ui, progress: Option<f32>, t: f64) {
 
 // ============================================================ IFCS
 
-fn ifcs_card(ui: &mut Ui, v: &VehicleState) {
+fn ifcs_card(ui: &mut Ui, v: &VehicleState, bottom: Option<f32>) {
     widgets::panel(ui, "Réglages IFCS", "IFC-07", |ui| {
+        fill_to(ui, bottom);
         let Some(fs) = v.flight.as_ref().and_then(|f| f.settings.as_ref()) else {
             widgets::placeholder(ui, "Indisponible");
             return;
@@ -1041,18 +1240,33 @@ fn ifcs_card(ui: &mut Ui, v: &VehicleState) {
             ("Prédiction de trajectoire", fs.course_prediction),
             ("Amplification de lumière", fs.flight_light_amplification),
         ];
+        if bottom.is_some() {
+            // Wide layout: one compact list (systems, then flight options).
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ifcs_header(ui);
+            for (name, a) in &avail {
+                ifcs_row(ui, name, *a, 24.0);
+            }
+            ui.add_space(6.0);
+            let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+            ui.painter().text(r.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, "OPTIONS DE VOL", theme::font_bold(11.5), theme::MUTED);
+            for (n, on) in &flags {
+                flag_row(ui, n, *on, 24.0);
+            }
+            return;
+        }
         widgets::responsive_columns(ui, 3, 300.0, |ui, col| match col {
             0 | 1 => {
                 ifcs_header(ui);
                 for (name, a) in &avail[col * 6..col * 6 + 6] {
-                    ifcs_row(ui, name, *a);
+                    ifcs_row(ui, name, *a, 26.0);
                 }
             }
             _ => {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
                 ui.painter().text(r.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, "OPTIONS DE VOL", theme::font_bold(11.5), theme::MUTED);
                 for (n, on) in &flags {
-                    flag_row(ui, n, *on);
+                    flag_row(ui, n, *on, 26.0);
                 }
             }
         });
@@ -1077,8 +1291,8 @@ fn row_led(p: &Painter, c: Pos2, on: bool, color: Color32) {
     }
 }
 
-fn ifcs_row(ui: &mut Ui, name: &str, a: Option<&Availability>) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
+fn ifcs_row(ui: &mut Ui, name: &str, a: Option<&Availability>, h: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
     let p = ui.painter();
     let active = a.is_some_and(|a| a.active);
     let enabled = a.is_some_and(|a| a.enabled);
@@ -1100,8 +1314,8 @@ fn ifcs_row(ui: &mut Ui, name: &str, a: Option<&Availability>) {
     }
 }
 
-fn flag_row(ui: &mut Ui, name: &str, on: bool) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
+fn flag_row(ui: &mut Ui, name: &str, on: bool, h: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
     let p = ui.painter();
     p.rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), 0.0, if on { alpha(theme::GOOD, 0.05) } else { Color32::from_rgba_premultiplied(2, 6, 12, 120) });
     // Toggle switch.

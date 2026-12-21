@@ -7,11 +7,14 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use sc_core::TelemetryState;
 
+use super::dashboard::{history_plot_h, hud_row, wide_fit_height, wide_row, Slot};
+use super::journal::touch_button;
 use crate::theme::{self, alpha};
 use crate::{data, fmt, widgets};
 
-const PANEL_BOTTOM: f32 = 12.0;
 const GAP: f32 = 12.0;
+/// Height of the summary row in the wide (Xeneon Edge) layout.
+const WIDE_TOP_H: f32 = 296.0;
 
 #[derive(Default)]
 pub struct SessionUi {
@@ -39,7 +42,48 @@ pub fn show(ui: &mut Ui, s: &mut TelemetryState, st: &mut SessionUi, now: Instan
     let ses = s.session.clone();
     let elapsed = ses.started.map(|t| now.saturating_duration_since(t));
 
-    // ---------------------------------------------------------------- tiles
+    if widgets::is_wide(ui) {
+        let h = wide_fit_height(ui);
+        wide_row(ui, &[2.3, 1.0], WIDE_TOP_H, |ui, i, slot| match i {
+            0 => summary_panel(ui, &ses, elapsed, slot),
+            _ => time_panel(ui, &ses, elapsed, slot),
+        });
+        ui.add_space(GAP);
+        let h2 = (h - WIDE_TOP_H - GAP).max(240.0);
+        wide_row(ui, &[1.45, 1.3, 0.95], h2, |ui, i, slot| match i {
+            0 => economy_panel(ui, s, slot),
+            1 => {
+                places_panel(ui, &ses.locations_visited, &mut Slot::loose(ui), time);
+                ui.add_space(GAP);
+                vehicles_panel(ui, s, &ses.vehicles_used, slot);
+            }
+            _ => actions_panel(ui, s, st, Some(slot)),
+        });
+        return;
+    }
+
+    summary_panel(ui, &ses, elapsed, &mut Slot::loose(ui));
+    ui.add_space(GAP);
+
+    // ---------------------------------------------------------------- time + economy
+    hud_row(ui, "ses_row_time", &[1.0, 1.25], 860.0, |ui, i, slot| match i {
+        0 => time_panel(ui, &ses, elapsed, slot),
+        _ => economy_panel(ui, s, slot),
+    });
+
+    // ---------------------------------------------------------------- places + vehicles
+    hud_row(ui, "ses_row_places", &[1.5, 1.0], 860.0, |ui, i, slot| match i {
+        0 => places_panel(ui, &ses.locations_visited, slot, time),
+        _ => vehicles_panel(ui, s, &ses.vehicles_used, slot),
+    });
+
+    // ---------------------------------------------------------------- actions
+    actions_panel(ui, s, st, None);
+}
+
+// ============================================================ panels
+
+fn summary_panel(ui: &mut Ui, ses: &sc_core::SessionStats, elapsed: Option<Duration>, slot: &mut Slot) {
     widgets::panel(ui, "Résumé de session", "SES-01", |ui| {
         ui.horizontal(|ui| {
             let live = ses.started.is_some();
@@ -115,26 +159,11 @@ pub fn show(ui: &mut Ui, s: &mut TelemetryState, st: &mut SessionUi, now: Instan
             });
             ui.add_space(GAP - ui.spacing().item_spacing.y);
         }
-    });
-    ui.add_space(GAP);
-
-    // ---------------------------------------------------------------- time + economy
-    hud_row(ui, "ses_row_time", &[1.0, 1.25], 860.0, |ui, i, slot| match i {
-        0 => time_panel(ui, &ses, elapsed, slot),
-        _ => economy_panel(ui, s, slot),
+        slot.fill(ui);
     });
 
-    // ---------------------------------------------------------------- places + vehicles
-    hud_row(ui, "ses_row_places", &[1.5, 1.0], 860.0, |ui, i, slot| match i {
-        0 => places_panel(ui, &ses.locations_visited, slot, time),
-        _ => vehicles_panel(ui, s, &ses.vehicles_used, slot),
-    });
-
-    // ---------------------------------------------------------------- actions
-    actions_panel(ui, s, st);
 }
 
-// ============================================================ panels
 
 fn time_panel(ui: &mut Ui, ses: &sc_core::SessionStats, elapsed: Option<Duration>, slot: &mut Slot) {
     widgets::panel(ui, "Répartition du temps", "TPS-02", |ui| {
@@ -229,7 +258,13 @@ fn economy_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
             });
         });
         ui.add_space(6.0);
-        widgets::history_plot(ui, "s_uec", "aUEC", &s.uec, theme::ACCENT, "aUEC");
+        if slot.fixed() {
+            // Wide layout: let the chart take the whole remaining panel height.
+            let h = (slot.remaining(ui) - 30.0).max(130.0);
+            history_plot_h(ui, "s_uec_wide", "aUEC", &s.uec, theme::ACCENT, "aUEC", h);
+        } else {
+            widgets::history_plot(ui, "s_uec", "aUEC", &s.uec, theme::ACCENT, "aUEC");
+        }
         slot.fill(ui);
     });
 }
@@ -369,7 +404,11 @@ fn vehicles_panel(ui: &mut Ui, s: &TelemetryState, vehicles: &[String], slot: &m
     });
 }
 
-fn actions_panel(ui: &mut Ui, s: &mut TelemetryState, st: &mut SessionUi) {
+fn actions_panel(ui: &mut Ui, s: &mut TelemetryState, st: &mut SessionUi, slot: Option<&mut Slot>) {
+    if let Some(slot) = slot {
+        actions_panel_touch(ui, s, st, slot);
+        return;
+    }
     widgets::panel_tinted(ui, "Actions", "CMD-06", theme::WARN, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -416,17 +455,78 @@ fn actions_panel(ui: &mut Ui, s: &mut TelemetryState, st: &mut SessionUi) {
         });
         if let Some((m, ok)) = &st.message {
             ui.add_space(6.0);
-            let c = if *ok { theme::GOOD } else { theme::BAD };
-            let galley = ui.painter().layout(m.clone(), theme::font_body(15.0), c, ui.available_width() - 40.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), galley.size().y + 12.0), Sense::hover());
-            let p = ui.painter();
-            theme::horizontal_gradient(p, rect, alpha(c, 0.16), Color32::TRANSPARENT);
-            p.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(3.0, rect.height())), 0.0, c);
-            p.circle_filled(Pos2::new(rect.left() + 16.0, rect.center().y), 4.0, c);
-            p.circle_filled(Pos2::new(rect.left() + 16.0, rect.center().y), 8.0, alpha(c, 0.2));
-            p.galley(Pos2::new(rect.left() + 30.0, rect.top() + 6.0), galley, c);
+            message_plate(ui, m, *ok);
         }
     });
+}
+
+/// Touch version of the actions panel for the wide layout: large stacked buttons.
+fn actions_panel_touch(ui: &mut Ui, s: &mut TelemetryState, st: &mut SessionUi, slot: &mut Slot) {
+    widgets::panel_tinted(ui, "Actions", "CMD-06", theme::WARN, |ui| {
+        let w = ui.available_width();
+        let half = Vec2::new((w - 10.0) / 2.0, 44.0);
+        if st.confirm_reset {
+            ui.label(
+                RichText::new("RÉINITIALISER TOUTES LES STATISTIQUES ?")
+                    .font(theme::font_bold(14.0))
+                    .color(theme::WARN)
+                    .extra_letter_spacing(0.8),
+            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if touch_button(ui, "Confirmer", theme::BAD, half).clicked() {
+                    s.reset_session();
+                    st.confirm_reset = false;
+                    st.message = Some(("Session réinitialisée.".into(), true));
+                }
+                if touch_button(ui, "Annuler", theme::MUTED, half).clicked() {
+                    st.confirm_reset = false;
+                }
+            });
+        } else if touch_button(ui, "Réinitialiser la session", theme::WARN, Vec2::new(w, 44.0)).clicked() {
+            st.confirm_reset = true;
+        }
+        ui.add_space(4.0);
+        widgets::section(ui, "Export JSON");
+        ui.add(
+            egui::TextEdit::singleline(&mut st.export_path)
+                .font(theme::font_mono(14.0))
+                .margin(egui::Margin::symmetric(8, 9))
+                .desired_width(w),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if touch_button(ui, "Nouveau nom", theme::PRIMARY, half).on_hover_text("Générer un nom horodaté").clicked() {
+                st.export_path = default_export_path();
+            }
+            if touch_button(ui, "Exporter (JSON)", theme::GOOD, half).clicked() {
+                let path = PathBuf::from(st.export_path.trim());
+                st.message = Some(match s.export_session(&path) {
+                    Ok(()) => (format!("Session exportée vers {}", path.display()), true),
+                    Err(e) => (format!("Échec de l'export : {e:#}"), false),
+                });
+            }
+        });
+        if let Some((m, ok)) = &st.message {
+            ui.add_space(6.0);
+            message_plate(ui, m, *ok);
+        }
+        slot.fill(ui);
+    });
+}
+
+/// Result line with a colored marker bar (export / reset feedback).
+fn message_plate(ui: &mut Ui, m: &str, ok: bool) {
+    let c = if ok { theme::GOOD } else { theme::BAD };
+    let galley = ui.painter().layout(m.to_owned(), theme::font_body(15.0), c, ui.available_width() - 40.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), galley.size().y + 12.0), Sense::hover());
+    let p = ui.painter();
+    theme::horizontal_gradient(p, rect, alpha(c, 0.16), Color32::TRANSPARENT);
+    p.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(3.0, rect.height())), 0.0, c);
+    p.circle_filled(Pos2::new(rect.left() + 16.0, rect.center().y), 4.0, c);
+    p.circle_filled(Pos2::new(rect.left() + 16.0, rect.center().y), 8.0, alpha(c, 0.2));
+    p.galley(Pos2::new(rect.left() + 30.0, rect.top() + 6.0), galley, c);
 }
 
 // ============================================================ helpers & widgets
@@ -666,57 +766,4 @@ fn stat_tile(ui: &mut Ui, w: f32, g: Glyph, caption: &str, value: &str, sub: &st
     // Underline accent bar.
     let bar = Rect::from_min_size(Pos2::new(rect.left() + 12.0, rect.bottom() - 4.0), Vec2::new(28.0, 2.0));
     p.rect_filled(bar, 0.0, color);
-}
-
-// ---------------------------------------------------------------- equal-height rows
-
-struct Slot {
-    top: f32,
-    target: f32,
-    natural: f32,
-}
-
-impl Slot {
-    fn fill(&mut self, ui: &mut Ui) {
-        self.natural = ui.min_rect().bottom() - self.top + PANEL_BOTTOM;
-        let extra = self.target - self.natural - ui.spacing().item_spacing.y;
-        if extra > 0.0 {
-            ui.set_min_height(extra);
-        }
-    }
-}
-
-fn hud_row(ui: &mut Ui, id: &str, weights: &[f32], min_total: f32, mut add: impl FnMut(&mut Ui, usize, &mut Slot)) {
-    let avail = ui.available_width();
-    let id = ui.scope_id().with(id);
-    if avail < min_total {
-        for i in 0..weights.len() {
-            let mut slot = Slot { top: ui.cursor().top(), target: 0.0, natural: 0.0 };
-            add(ui, i, &mut slot);
-            ui.add_space(GAP);
-        }
-        return;
-    }
-    let target: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
-    let total_w: f32 = weights.iter().sum();
-    let usable = avail - GAP * (weights.len() as f32 - 1.0);
-    let mut max_nat = 0.0_f32;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        for (i, w) in weights.iter().enumerate() {
-            let col_w = (usable * w / total_w).floor();
-            ui.allocate_ui_with_layout(Vec2::new(col_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(col_w);
-                let mut slot = Slot { top: ui.cursor().top(), target, natural: 0.0 };
-                add(ui, i, &mut slot);
-                let nat = if slot.natural > 0.0 { slot.natural } else { ui.min_rect().height() };
-                max_nat = max_nat.max(nat);
-            });
-        }
-    });
-    if (max_nat - target).abs() > 0.5 {
-        ui.ctx().data_mut(|d| d.insert_temp(id, max_nat));
-        ui.ctx().request_repaint();
-    }
-    ui.add_space(GAP);
 }

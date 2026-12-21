@@ -4,7 +4,8 @@ use egui::{Align2, Color32, Margin, Pos2, Rect, Response, RichText, Sense, Shape
 use sc_client::ConnectionStatus;
 use sc_core::{AppConfig, TelemetryState};
 
-use super::journal::toggle_switch;
+use super::dashboard::{wide_fit_height, wide_row, Slot};
+use super::journal::{toggle_switch, touch_button};
 use crate::app::ConnectionRequest;
 use crate::theme::{self, alpha};
 use crate::{fmt, widgets};
@@ -32,15 +33,30 @@ pub fn show(
 ) -> Option<ConnectionRequest> {
     let mut request = None;
 
+    if widgets::is_wide(ui) {
+        // Xeneon Edge (2560x720): three full-height columns, touch-sized controls.
+        let h = wide_fit_height(ui);
+        wide_row(ui, &[1.0, 1.0, 1.9], h, |ui, col, slot| match col {
+            0 => connection_panel(ui, cfg, status, st, &mut request, slot),
+            1 => preferences_panel(ui, cfg, state, slot),
+            _ => {
+                help_panel(ui, &mut Slot::loose(ui));
+                ui.add_space(12.0);
+                about_panel(ui, slot);
+            }
+        });
+        return request;
+    }
+
     widgets::responsive_columns(ui, 2, 520.0, |ui, col| {
         if col == 0 {
-            connection_panel(ui, cfg, status, st, &mut request);
+            connection_panel(ui, cfg, status, st, &mut request, &mut Slot::loose(ui));
             ui.add_space(12.0);
-            preferences_panel(ui, cfg, state);
+            preferences_panel(ui, cfg, state, &mut Slot::loose(ui));
         } else {
-            help_panel(ui);
+            help_panel(ui, &mut Slot::loose(ui));
             ui.add_space(12.0);
-            about_panel(ui);
+            about_panel(ui, &mut Slot::loose(ui));
         }
     });
 
@@ -55,7 +71,9 @@ fn connection_panel(
     status: &ConnectionStatus,
     st: &mut SettingsUi,
     request: &mut Option<ConnectionRequest>,
+    slot: &mut Slot,
 ) {
+    let touch = widgets::is_wide(ui);
     let (text, color, hint) = fmt::connection_status(status);
     widgets::panel_tinted(ui, "Liaison télémétrie", "CFG-01", theme::PRIMARY, |ui| {
         status_block(ui, text, color, &hint, &cfg.endpoint);
@@ -66,7 +84,7 @@ fn connection_panel(
             ui.add(
                 egui::TextEdit::singleline(&mut cfg.endpoint)
                     .frame(egui::Frame::NONE)
-                    .margin(Margin::symmetric(4, 3))
+                    .margin(Margin::symmetric(4, if touch { 9 } else { 3 }))
                     .font(theme::font_mono(14.5))
                     .text_color(theme::TEXT_BRIGHT)
                     .hint_text(sc_proto::DEFAULT_ENDPOINT)
@@ -85,7 +103,7 @@ fn connection_panel(
                         egui::TextEdit::singleline(&mut cfg.passphrase)
                             .password(!st.show_passphrase)
                             .frame(egui::Frame::NONE)
-                            .margin(Margin::symmetric(4, 3))
+                            .margin(Margin::symmetric(4, if touch { 9 } else { 3 }))
                             .font(theme::font_mono(14.5))
                             .text_color(theme::ACCENT)
                             .hint_text("Game Telemetry Passphrase")
@@ -94,12 +112,32 @@ fn connection_panel(
                 });
             });
             let (lbl, c) = if st.show_passphrase { ("Masquer", theme::ACCENT) } else { ("Afficher", theme::MUTED) };
-            if widgets::hud_button(ui, lbl, c).on_hover_text("Afficher / masquer la phrase secrète").clicked() {
+            let btn = if touch {
+                touch_button(ui, lbl, c, Vec2::new(ui.available_width(), 44.0))
+            } else {
+                widgets::hud_button(ui, lbl, c)
+            };
+            if btn.on_hover_text("Afficher / masquer la phrase secrète").clicked() {
                 st.show_passphrase = !st.show_passphrase;
             }
         });
         ui.add_space(12.0);
 
+        if touch {
+            let third = Vec2::new((ui.available_width() - 20.0) / 3.0, 46.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if touch_button(ui, "Connecter", theme::GOOD, third).clicked() {
+                    *request = Some(ConnectionRequest::Connect);
+                }
+                if touch_button(ui, "Déconnecter", theme::BAD, third).clicked() {
+                    *request = Some(ConnectionRequest::Disconnect);
+                }
+                if touch_button(ui, "Enregistrer", theme::ACCENT, third).clicked() {
+                    st.message = Some(save_message(cfg));
+                }
+            });
+        } else {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
             if widgets::hud_button(ui, "Connecter", theme::GOOD).clicked() {
@@ -114,15 +152,10 @@ fn connection_panel(
                 Stroke::new(1.0, theme::LINE_BRIGHT),
             );
             if widgets::hud_button(ui, "Enregistrer", theme::ACCENT).clicked() {
-                st.message = Some(match cfg.save() {
-                    Ok(()) => {
-                        let where_ = AppConfig::path().map(|p| format!(" ({})", p.display())).unwrap_or_default();
-                        (format!("Paramètres enregistrés{where_}."), true)
-                    }
-                    Err(e) => (format!("Échec de l'enregistrement : {e:#}"), false),
-                });
+                st.message = Some(save_message(cfg));
             }
         });
+        }
         if let Some((m, ok)) = &st.message {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -131,7 +164,19 @@ fn connection_panel(
                 ui.label(RichText::new(m).font(theme::font_body(14.5)).color(c));
             });
         }
+        slot.fill(ui);
     });
+}
+
+/// Saves the config and returns the feedback line.
+fn save_message(cfg: &AppConfig) -> (String, bool) {
+    match cfg.save() {
+        Ok(()) => {
+            let where_ = AppConfig::path().map(|p| format!(" ({})", p.display())).unwrap_or_default();
+            (format!("Paramètres enregistrés{where_}."), true)
+        }
+        Err(e) => (format!("Échec de l'enregistrement : {e:#}"), false),
+    }
 }
 
 /// Recessed status readout: pulsing LED, big status word, hint and endpoint.
@@ -214,17 +259,20 @@ fn hud_field(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> Response) -> Response {
 
 // ============================================================ preferences
 
-fn preferences_panel(ui: &mut Ui, cfg: &mut AppConfig, state: &mut TelemetryState) {
+fn preferences_panel(ui: &mut Ui, cfg: &mut AppConfig, state: &mut TelemetryState, slot: &mut Slot) {
+    let touch = slot.fixed();
     widgets::panel(ui, "Préférences", "CFG-02", |ui| {
-        pref_row(ui, &mut cfg.auto_connect, "Connexion automatique", "Se connecter automatiquement au démarrage.");
+        pref_row(ui, touch, &mut cfg.auto_connect, "Connexion automatique", "Se connecter automatiquement au démarrage.");
         pref_row(
             ui,
+            touch,
             &mut cfg.session_log_enabled,
             "Journal de session",
             "Écrire un journal de session (JSONL) des événements notables.",
         );
         pref_row(
             ui,
+            touch,
             &mut cfg.always_on_top,
             "Toujours au premier plan",
             "Garde la fenêtre au-dessus des autres (second écran, overlay).",
@@ -232,6 +280,7 @@ fn preferences_panel(ui: &mut Ui, cfg: &mut AppConfig, state: &mut TelemetryStat
         let mut edge = cfg.display_mode == sc_core::DisplayMode::XeneonEdge;
         pref_row(
             ui,
+            touch,
             &mut edge,
             "Mode écran Xeneon Edge",
             "Disposition 2560x720 tactile (Corsair Xeneon Edge) : onglets en haut, HUD et deck d'actions. F11 = plein écran.",
@@ -259,15 +308,19 @@ fn preferences_panel(ui: &mut Ui, cfg: &mut AppConfig, state: &mut TelemetryStat
             ui.label(RichText::new("ENREGISTRER").font(theme::font_bold(13.0)).color(theme::ACCENT));
             ui.label(RichText::new("pour conserver vos réglages.").font(theme::font_body(14.0)).color(theme::MUTED));
         });
+        slot.fill(ui);
     });
 }
 
-fn pref_row(ui: &mut Ui, value: &mut bool, title: &str, desc: &str) {
+/// Preference line with a switch; with `touch` the whole row toggles (large touch target).
+fn pref_row(ui: &mut Ui, touch: bool, value: &mut bool, title: &str, desc: &str) {
     let bg = ui.painter().add(Shape::Noop);
     let inner = egui::Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
+            // Keep the text clear of the switch + state label on the right.
+            let text_w = (ui.available_width() - 130.0).max(120.0);
+            ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(
                     RichText::new(title.to_uppercase())
@@ -288,6 +341,15 @@ fn pref_row(ui: &mut Ui, value: &mut bool, title: &str, desc: &str) {
         });
     });
     let rect = inner.response.rect;
+    if touch {
+        let resp = ui.interact(rect, ui.scope_id().with(("pref_row", title)), Sense::click());
+        if resp.clicked() {
+            *value = !*value;
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
     ui.painter().set(
         bg,
         Shape::Vec(vec![
@@ -366,39 +428,56 @@ fn history_slider(ui: &mut Ui, value: &mut u32, min: u32, max: u32) -> Response 
 
 // ============================================================ help & about
 
-fn help_panel(ui: &mut Ui) {
+fn help_panel(ui: &mut Ui, slot: &mut Slot) {
     widgets::panel_tinted(ui, "Activer la télémétrie dans le jeu", "AIDE-01", theme::ACCENT, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            widgets::badge(ui, "Version requise", theme::WARN);
-            ui.label(RichText::new("Star Citizen 5.0.205 ou plus récente").color(theme::WARN));
-        });
-        ui.add_space(6.0);
-        widgets::section(ui, "Dans le jeu · Options > Comms, FOIP, VR & Head Tracking");
-        let steps: [(&str, &str, Option<&str>); 5] = [
-            ("Local Services Access", "Local Only", None),
-            ("Game Telemetry", "Oui", None),
-            ("Game Telemetry Actions", "Oui", Some("facultatif · page Actions")),
-            ("Game Telemetry Debug Info", "Oui", Some("facultatif · page Performances")),
-            ("Game Telemetry Passphrase", "copier", Some("puis la coller dans « Phrase secrète »")),
-        ];
-        for (i, (k, v, note)) in steps.iter().enumerate() {
-            step_row(ui, i + 1, k, v, *note, i + 1 == steps.len());
+        if widgets::is_wide(ui) {
+            // Wide layout: in-game steps and user.cfg side by side.
+            ui.columns(2, |c| {
+                help_steps(&mut c[0]);
+                help_cfg(&mut c[1]);
+            });
+        } else {
+            help_steps(ui);
+            ui.add_space(8.0);
+            help_cfg(ui);
         }
-        ui.add_space(8.0);
-        widgets::section(ui, "Ou via user.cfg");
-        terminal_block(ui);
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new("Le serveur de télémétrie écoute uniquement en local sur").color(theme::MUTED));
-            ui.label(RichText::new("127.0.0.1:2942").font(theme::font_mono(14.0)).color(theme::PRIMARY));
-            ui.label(
-                RichText::new(
-                    "· si vous générez une nouvelle phrase secrète, mettez-la à jour ici puis cliquez sur « Connecter ».",
-                )
-                .color(theme::MUTED),
-            );
-        });
+        slot.fill(ui);
+    });
+}
+
+fn help_steps(ui: &mut Ui) {
+    ui.horizontal_wrapped(|ui| {
+        widgets::badge(ui, "Version requise", theme::WARN);
+        ui.label(RichText::new("Star Citizen 5.0.205 ou plus récente").color(theme::WARN));
+    });
+    ui.add_space(6.0);
+    widgets::section(ui, "Dans le jeu · Options > Comms, FOIP, VR & Head Tracking");
+    let steps: [(&str, &str, Option<&str>); 5] = [
+        ("Local Services Access", "Local Only", None),
+        ("Game Telemetry", "Oui", None),
+        ("Game Telemetry Actions", "Oui", Some("facultatif · page Actions")),
+        ("Game Telemetry Debug Info", "Oui", Some("facultatif · page Performances")),
+        ("Game Telemetry Passphrase", "copier", Some("puis la coller dans « Phrase secrète »")),
+    ];
+    for (i, (k, v, note)) in steps.iter().enumerate() {
+        step_row(ui, i + 1, k, v, *note, i + 1 == steps.len());
+    }
+}
+
+fn help_cfg(ui: &mut Ui) {
+    widgets::section(ui, "Ou via user.cfg");
+    terminal_block(ui);
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(RichText::new("Le serveur de télémétrie écoute uniquement en local sur").color(theme::MUTED));
+        ui.label(RichText::new("127.0.0.1:2942").font(theme::font_mono(14.0)).color(theme::PRIMARY));
+        ui.label(
+            RichText::new(
+                "· si vous générez une nouvelle phrase secrète, mettez-la à jour ici puis cliquez sur « Connecter ».",
+            )
+            .color(theme::MUTED),
+        );
     });
 }
 
@@ -506,7 +585,44 @@ fn terminal_block(ui: &mut Ui) {
     );
 }
 
-fn about_panel(ui: &mut Ui) {
+/// Denser two-column "À propos" body for the wide layout (same information).
+fn about_compact(ui: &mut Ui) {
+    ui.columns(2, |c| {
+        let ui = &mut c[0];
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("SC TELEMETRY HUB").font(theme::font_display(16.0)).color(theme::TEXT_BRIGHT).extra_letter_spacing(1.5));
+            widgets::badge(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), theme::PRIMARY);
+        });
+        ui.label(RichText::new("Compagnon de bord pour Star Citizen alimenté par l'API officielle Game Telemetry.").color(theme::MUTED));
+        ui.add_space(4.0);
+        let path = AppConfig::path().map(|p| p.display().to_string()).unwrap_or_else(|| "—".into());
+        ui.label(RichText::new("FICHIER DE CONFIG").font(theme::font_bold(12.0)).color(theme::MUTED).extra_letter_spacing(1.0));
+        ui.label(RichText::new(path).font(theme::font_mono(12.5)).color(theme::TEXT));
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Application non officielle, non affiliée à Cloud Imperium Games. Star Citizen® est une marque de Cloud Imperium Rights LLC.")
+                .font(theme::font_body(13.0))
+                .color(alpha(theme::MUTED, 0.8)),
+        );
+        widgets::kv_grid(&mut c[1], "about_grid_wide", |ui| {
+            widgets::kv(ui, "Version", widgets::mono(env!("CARGO_PKG_VERSION")));
+            widgets::kv(ui, "API", widgets::mono("sc.game.telemetry.v1 · gRPC"));
+            widgets::kv(ui, "Endpoint par défaut", widgets::mono(sc_proto::DEFAULT_ENDPOINT));
+            widgets::kv(ui, "Interface", RichText::new("Rust · egui").color(theme::TEXT));
+            widgets::kv(ui, "Polices", RichText::new("Orbitron · Rajdhani · Share Tech Mono (SIL OFL)").color(theme::TEXT));
+            widgets::kv(ui, "Liens", RichText::new("robertsspaceindustries.com").font(theme::font_mono(13.5)).color(theme::PRIMARY));
+        });
+    });
+}
+
+fn about_panel(ui: &mut Ui, slot: &mut Slot) {
+    if widgets::is_wide(ui) {
+        widgets::panel(ui, "À propos", "SYS-INFO", |ui| {
+            about_compact(ui);
+            slot.fill(ui);
+        });
+        return;
+    }
     widgets::panel(ui, "À propos", "SYS-INFO", |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("SC TELEMETRY HUB").font(theme::font_display(16.0)).color(theme::TEXT_BRIGHT).extra_letter_spacing(1.5));
@@ -530,5 +646,6 @@ fn about_panel(ui: &mut Ui) {
                 .font(theme::font_body(13.5))
                 .color(alpha(theme::MUTED, 0.8)),
         );
+        slot.fill(ui);
     });
 }

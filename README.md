@@ -15,6 +15,13 @@ qui envoie l'état du jeu environ 20 fois par seconde. SC Telemetry Hub s'y conn
 | **Personnage** | **Journal** |
 | ![Personnage](docs/screenshots/02-character.png) | ![Journal](docs/screenshots/06-journal.png) |
 
+### Mode Corsair Xeneon Edge (2560×720 tactile)
+
+![HUD Xeneon Edge](docs/screenshots/edge-hud.png)
+
+Lance avec `--edge` (ou active « Mode écran Xeneon Edge » dans Paramètres), glisse la fenêtre sur l'écran puis **F11** / « Plein écran ».
+Onglets tactiles en haut, page **HUD** qui tient sur un seul écran, **Deck** de grosses touches pour les actions du jeu.
+
 ## Fonctionnalités
 
 | Page | Contenu |
@@ -56,11 +63,13 @@ Il faut une version du jeu ≥ 5.0.205. Dans `Game.log`, cherche `Local services
 ```sh
 cargo run --release -p sc-telemetry-hub           # connexion au jeu
 cargo run --release -p sc-telemetry-hub -- --demo # jeu simulé intégré (pas besoin de Star Citizen)
+cargo run --release -p sc-telemetry-hub -- --edge # disposition Corsair Xeneon Edge (combinable avec --demo)
 cargo run --release -p sc-mock                    # faux serveur seul sur 127.0.0.1:2942 (passphrase: dev-passphrase)
 cargo test --workspace
 
 # Captures de toutes les pages hors écran (simulateur, 175 s de session)
 cargo run -p sc-telemetry-hub --example screenshot -- docs/screenshots 175
+cargo run -p sc-telemetry-hub --example screenshot -- docs/screenshots 175 0 edge   # disposition Xeneon Edge
 ```
 
 Aucune installation de `protoc` n'est nécessaire : les `.proto` sont compilés en Rust pur avec `protox`.

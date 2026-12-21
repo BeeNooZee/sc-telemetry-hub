@@ -74,6 +74,11 @@ pub fn show(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi) {
         .filter(|(_, e)| needle.is_empty() || e.message.to_lowercase().contains(&needle))
         .collect();
 
+    if widgets::is_wide(ui) {
+        show_wide(ui, s, st, &counts, &rows, &needle);
+        return;
+    }
+
     // ---- control deck
     widgets::panel(ui, "Journal de mission", "LOG-06", |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -117,6 +122,98 @@ pub fn show(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi) {
     ui.add_space(10.0);
 
     // ---- log
+    log_panel(ui, s, st, &rows, &needle, 26.0);
+}
+
+/// Xeneon Edge (2560x720) layout: touch filter column on the left, log filling the rest.
+fn show_wide(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi, counts: &[usize; 6], rows: &[(usize, &EventLogEntry)], needle: &str) {
+    let h = ui.available_height();
+    let side_w = 400.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.allocate_ui_with_layout(Vec2::new(side_w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(side_w);
+            let top = ui.cursor().top();
+            widgets::panel(ui, "Journal de mission", "LOG-06", |ui| {
+                search_field(ui, &mut st.search, "message, lieu, véhicule…", ui.available_width());
+                ui.add_space(10.0);
+                let w = ui.available_width();
+                let cw = (w - 8.0) / 2.0;
+                let all_on = st.enabled.iter().all(|b| *b);
+                let chip = Vec2::new(w, 44.0);
+                if touch_chip(ui, "Tous", s.events.len(), theme::TEXT_BRIGHT, all_on, chip).clicked() {
+                    st.enabled = [!all_on; 6];
+                }
+                ui.add_space(2.0);
+                for pair in KINDS.chunks(2) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for k in pair {
+                            let i = kind_index(*k);
+                            if touch_chip(ui, kind_label(*k), counts[i], kind_color(*k), st.enabled[i], Vec2::new(cw, 44.0)).clicked() {
+                                st.enabled[i] = !st.enabled[i];
+                            }
+                        }
+                    });
+                }
+                ui.add_space(8.0);
+                widgets::section(ui, "Affichage");
+                // Whole row is a touch target for the auto-scroll switch.
+                let (row, row_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+                if row_resp.hovered() {
+                    ui.painter().rect_filled(row, 0.0, alpha(theme::PRIMARY, 0.05));
+                }
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row.shrink2(Vec2::new(4.0, 0.0))).layout(
+                    egui::Layout::left_to_right(egui::Align::Center),
+                ));
+                toggle_switch(&mut child, &mut st.auto_scroll, "Défilement auto");
+                child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:>3} / {}", rows.len(), s.events.len()))
+                            .font(theme::font_mono(16.0))
+                            .color(if rows.len() == s.events.len() { theme::PRIMARY } else { theme::ACCENT }),
+                    );
+                    ui.label(
+                        RichText::new("AFFICHÉS")
+                            .font(theme::font_bold(12.0))
+                            .color(theme::MUTED)
+                            .extra_letter_spacing(1.2),
+                    );
+                });
+                if row_resp.clicked() {
+                    st.auto_scroll = !st.auto_scroll;
+                }
+                ui.add_space(6.0);
+                widgets::section(ui, "Répartition par canal");
+                ui.add_space(2.0);
+                distribution_bar(ui, counts);
+                if let Some(e) = s.events.back() {
+                    ui.add_space(8.0);
+                    widgets::section(ui, "Dernier événement");
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(e.at.format("%H:%M:%S").to_string()).font(theme::font_mono(15.0)).color(theme::TEXT_BRIGHT));
+                        ui.label(
+                            RichText::new(kind_label(e.kind).to_uppercase())
+                                .font(theme::font_bold(13.0))
+                                .color(kind_color(e.kind)),
+                        );
+                    });
+                    ui.label(RichText::new(e.message.replace('→', "›")).font(theme::font_body(15.0)).color(theme::TEXT));
+                }
+                // Stretch to the full column height.
+                let extra = h - (ui.min_rect().bottom() - top) - 12.0 - ui.spacing().item_spacing.y;
+                if extra > 0.0 {
+                    ui.set_min_height(extra);
+                }
+            });
+        });
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), h), egui::Layout::top_down(egui::Align::Min), |ui| {
+            log_panel(ui, s, st, rows, needle, 32.0);
+        });
+    });
+}
+
+fn log_panel(ui: &mut Ui, s: &TelemetryState, st: &JournalUi, rows: &[(usize, &EventLogEntry)], needle: &str, row_h: f32) {
     let title = if rows.is_empty() { "Flux d'événements" } else { "Flux d'événements · en direct" };
     widgets::panel(ui, title, "STREAM", |ui| {
         if rows.is_empty() {
@@ -130,7 +227,6 @@ pub fn show(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi) {
         }
 
         column_header(ui);
-        let row_h = 26.0;
         let newest = rows.len() - 1;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
@@ -141,7 +237,7 @@ pub fn show(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi) {
             .show_rows(ui, row_h, rows.len(), |ui, range| {
                 for i in range {
                     let (seq, e) = rows[i];
-                    log_row(ui, row_h, i, seq, e, i == newest, &needle);
+                    log_row(ui, row_h, i, seq, e, i == newest, needle);
                 }
             });
     });
@@ -371,6 +467,70 @@ fn filter_chip(ui: &mut Ui, label: &str, count: usize, color: Color32, on: bool)
     resp
 }
 
+/// Proportional bar of the event counts per channel.
+fn distribution_bar(ui: &mut Ui, counts: &[usize; 6]) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, theme::OFF);
+    let total: usize = counts.iter().sum();
+    if total == 0 {
+        return;
+    }
+    let mut x = rect.left();
+    for (i, k) in KINDS.iter().enumerate() {
+        let w = rect.width() * counts[i] as f32 / total as f32;
+        if w > 0.0 {
+            let seg = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(x + w, rect.bottom()));
+            p.rect_filled(seg.shrink2(Vec2::new(1.0, 0.0)), 0.0, alpha(kind_color(*k), 0.85));
+        }
+        x += w;
+    }
+}
+
+/// Touch-sized filter chip of a fixed `size` (wide layout): LED, label, count at the right.
+fn touch_chip(ui: &mut Ui, label: &str, count: usize, color: Color32, on: bool, size: Vec2) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter();
+    let hovered = resp.hovered();
+    let pts = widgets::chamfer(rect, 8.0);
+    let (fill, border, fg) = if on {
+        (alpha(color, if hovered { 0.24 } else { 0.14 }), color, theme::TEXT_BRIGHT)
+    } else {
+        (
+            if hovered { alpha(color, 0.08) } else { Color32::from_rgba_premultiplied(4, 10, 18, 160) },
+            if hovered { alpha(color, 0.6) } else { theme::LINE },
+            theme::MUTED,
+        )
+    };
+    p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+    p.add(Shape::closed_line(pts, Stroke::new(if on { 1.3 } else { 1.0 }, border)));
+    let led = Rect::from_center_size(Pos2::new(rect.left() + 20.0, rect.center().y), Vec2::splat(10.0));
+    if on {
+        p.rect_filled(led.expand(3.0), 0.0, alpha(color, 0.25));
+        p.rect_filled(led, 0.0, color);
+    } else {
+        p.rect_stroke(led, 0.0, Stroke::new(1.0, alpha(color, 0.5)), egui::StrokeKind::Inside);
+    }
+    p.text(
+        Pos2::new(led.right() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label.to_uppercase(),
+        theme::font_bold(15.5),
+        fg,
+    );
+    p.text(
+        Pos2::new(rect.right() - 14.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        count.to_string(),
+        theme::font_mono(15.0),
+        if on { color } else { alpha(theme::MUTED, 0.7) },
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 /// Chamfered search field: magnifier, "RECHERCHE" caption, frameless mono input, clear cross.
 pub(crate) fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     let bg = ui.painter().add(Shape::Noop);
@@ -477,6 +637,37 @@ pub(crate) fn toggle_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response
         text_color,
     );
     if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Touch-sized chamfered button (Xeneon Edge layout): like `widgets::hud_button` but at least
+/// `min` large, with a larger label.
+pub(crate) fn touch_button(ui: &mut Ui, text: &str, color: Color32, min: Vec2) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_uppercase(), theme::font_bold(16.0), color);
+    let size = (galley.size() + Vec2::new(32.0, 16.0)).max(min);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.hovered();
+    let fill = if resp.is_pointer_button_down_on() {
+        alpha(color, 0.35)
+    } else if hovered {
+        alpha(color, 0.18)
+    } else {
+        alpha(color, 0.08)
+    };
+    let p = ui.painter();
+    let pts = widgets::chamfer(rect, 9.0);
+    p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+    p.add(Shape::closed_line(pts, Stroke::new(if hovered { 1.6 } else { 1.1 }, color)));
+    p.rect_filled(
+        Rect::from_min_size(Pos2::new(rect.left() + 12.0, rect.bottom() - 4.0), Vec2::new(24.0, 2.0)),
+        0.0,
+        alpha(color, 0.8),
+    );
+    let text_color = if hovered { theme::TEXT_BRIGHT } else { color };
+    p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, text_color);
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
