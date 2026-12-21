@@ -1,5 +1,8 @@
 //! SC Telemetry Hub — tableau de bord compagnon pour Star Citizen (API Telemetry 5.0).
 
+// No console window next to the app on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use sc_telemetry_hub::{app, theme};
 
 use tracing_subscriber::EnvFilter;

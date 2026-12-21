@@ -7,6 +7,12 @@ Application compagnon **Star Citizen** écrite en Rust, basée sur l'**API Telem
 Le client du jeu expose un serveur **gRPC local** (`127.0.0.1:2942`, service `sc.game.telemetry.v1.GameTelemetryService`)
 qui envoie l'état du jeu environ 20 fois par seconde. SC Telemetry Hub s'y connecte et affiche tout ce que l'API expose.
 
+> Projet communautaire **non officiel** et gratuit, ni approuvé ni pris en charge par RSI ou Cloud Imperium Games.
+
+## Télécharger
+
+Dernière version pour Windows et macOS : [page Releases](https://github.com/BeeNooZee/sc-telemetry-hub/releases/latest).
+
 ## Aperçu
 
 | Tableau de bord | Vaisseau |
@@ -77,6 +83,14 @@ server.game.telemetry.trigger.actions.enabled = 1
 
 Il faut une version du jeu ≥ 5.0.205. Dans `Game.log`, cherche `Local services server is running on 127.0.0.1:2942`.
 
+## Données et confidentialité
+
+- L'app lit uniquement la télémétrie que le jeu expose sur ta machine. Rien n'est envoyé sur Internet.
+- Elle stocke en local, sans chiffrement : la configuration (dont la passphrase), le journal et l'historique des sessions.
+  Le journal se désactive dans Paramètres ; pour tout effacer, supprime le dossier `sc-telemetry-hub` des données d'application.
+- Une action n'est envoyée au jeu que lorsque tu appuies dessus. Aucune automatisation.
+- Question ou problème : [Issues](https://github.com/BeeNooZee/sc-telemetry-hub/issues).
+
 ## Compiler et lancer
 
 ```sh
@@ -109,3 +123,9 @@ Aucune installation de `protoc` n'est nécessaire : les `.proto` sont compilés 
 - L'API n'est pas rétrocompatible entre les patchs : si CIG change les `.proto`, il faudra les mettre à jour dans `crates/sc-proto/proto`.
 - Certains noms d'actions du simulateur sont inventés. La page Actions affiche toujours la liste réelle renvoyée par le jeu.
 - Projet communautaire non affilié à Cloud Imperium Games.
+
+## Licences
+
+Les fichiers `.proto` de `crates/sc-proto/proto` viennent, sans modification, de [cig-oss/sc-stardeck-plugin](https://github.com/cig-oss/sc-stardeck-plugin)
+et restent sous la [licence développeur Star Citizen de RSI](crates/sc-proto/LICENSE-RSI.txt), qui impose un usage gratuit et non commercial.
+Les polices sont sous licence SIL OFL (`app/assets/fonts`).
