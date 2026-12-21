@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use sc_client::{ClientConfig, ClientEvent, ConnectionStatus, TelemetryHandle};
-use sc_core::{AppConfig, EventKind, TelemetryState};
+use sc_core::{AppConfig, DisplayMode, EventKind, TelemetryState};
 
 use crate::pages::{self, Page};
 use crate::{data, fmt, theme, widgets};
@@ -22,6 +22,11 @@ pub enum ConnectionRequest {
 }
 
 const DEMO_PASSPHRASE: &str = "demo";
+
+/// Height of the Xeneon Edge top strip (touch targets ~50 px).
+const EDGE_BAR_HEIGHT: f32 = 64.0;
+/// Width of one Xeneon Edge tab.
+const EDGE_TAB_WIDTH: f32 = 112.0;
 
 /// Starts the sc-mock gRPC server on a free local port, for the whole app lifetime.
 /// Returns its endpoint, or None if the port could not be bound.
@@ -370,6 +375,126 @@ impl App {
         });
     }
 
+    /// True when the Xeneon Edge layout is active (config or `--edge`).
+    pub fn is_edge(&self) -> bool {
+        self.config.display_mode == DisplayMode::XeneonEdge
+    }
+
+    /// Switches layout preset (used by `--edge` and the settings page).
+    pub fn set_display_mode(&mut self, mode: DisplayMode) {
+        self.config.display_mode = mode;
+    }
+
+    /// F11: fullscreen toggle (move the window to the Xeneon Edge first).
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.toggle_fullscreen(ctx);
+        }
+    }
+
+    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+    }
+
+    /// Xeneon Edge top strip: compact logo, big touch tabs, key readouts, status, fullscreen.
+    fn edge_bar(&mut self, ui: &mut Ui, now: Instant) {
+        let rect = ui.max_rect().expand2(Vec2::new(12.0, 6.0));
+        let p = ui.painter();
+        theme::vertical_gradient(p, rect, theme::alpha(theme::BG_TOP, 0.95), theme::alpha(theme::BG_DEEP, 0.80));
+        let bl = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 1.0), rect.right_bottom());
+        theme::horizontal_gradient(p, bl, theme::alpha(theme::PRIMARY, 0.7), theme::alpha(theme::PRIMARY, 0.05));
+
+        let ctx = ui.ctx().clone();
+        let mut toggle_full = false;
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+            paint_emblem(ui, r);
+            ui.add_space(6.0);
+
+            // Touch tabs.
+            let time = ui.input(|i| i.time);
+            for page in Page::EDGE {
+                let selected = self.page == page;
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(EDGE_TAB_WIDTH, EDGE_BAR_HEIGHT - 14.0), Sense::click());
+                let p = ui.painter();
+                let pts = widgets::chamfer(r, 9.0);
+                let (fill, border, text) = if selected {
+                    (theme::alpha(theme::PRIMARY, 0.22), theme::PRIMARY, theme::TEXT_BRIGHT)
+                } else if resp.hovered() || resp.is_pointer_button_down_on() {
+                    (theme::alpha(theme::PRIMARY, 0.10), theme::LINE_BRIGHT, theme::TEXT)
+                } else {
+                    (theme::alpha(theme::PANEL, 0.7), theme::LINE, theme::MUTED)
+                };
+                p.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+                p.add(egui::Shape::closed_line(pts, Stroke::new(if selected { 1.5 } else { 1.0 }, border)));
+                if selected {
+                    let y = r.bottom() - 3.0;
+                    let w = r.width() * (0.35 + 0.15 * theme::pulse(time, 0.5));
+                    p.line_segment(
+                        [Pos2::new(r.center().x - w / 2.0, y), Pos2::new(r.center().x + w / 2.0, y)],
+                        Stroke::new(2.0, theme::PRIMARY),
+                    );
+                }
+                p.text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    page.short_label().to_uppercase(),
+                    theme::font_bold(17.0),
+                    text,
+                );
+                if resp.clicked() {
+                    self.page = page;
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                // Fullscreen toggle (touch-size).
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                if widgets::hud_button(ui, if full { "Fenêtre" } else { "Plein écran" }, theme::PRIMARY)
+                    .on_hover_text("F11")
+                    .clicked()
+                {
+                    toggle_full = true;
+                }
+                let (text, color, hint) = fmt::connection_status(&self.status);
+                let connected = self.status == ConnectionStatus::Connected;
+                let stale = connected && self.state.is_stale(now);
+                widgets::pill(ui, text, if stale { theme::WARN } else { color }).on_hover_text(&hint);
+                widgets::led_dot(ui, if stale { theme::WARN } else { color }, connected);
+                if self.demo {
+                    widgets::badge(ui, "Démo", theme::VIOLET);
+                }
+                chip_sep(ui);
+                let s = &self.state;
+                let astate = data::actor_state(s);
+                let (cs, cc) = match astate.map(|a| a.crime_stat) {
+                    Some(0) => ("0".to_string(), theme::GOOD),
+                    Some(n) => (n.to_string(), theme::BAD),
+                    None => ("—".to_string(), theme::MUTED),
+                };
+                chip(ui, "CrimeStat", &cs, cc);
+                let uec = astate.map(|a| fmt::fmt_uec(a.uec_balance)).unwrap_or_else(|| "—".into());
+                chip(ui, "Solde", &uec, theme::ACCENT);
+                let loc = data::location(s)
+                    .and_then(|l| l.hierarchy.last())
+                    .map(|l| data::location_name(l).to_string())
+                    .unwrap_or_else(|| "—".into());
+                chip(ui, "Position", &loc, theme::TEXT);
+                let name = astate
+                    .map(|a| a.player_name.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("—");
+                chip(ui, "Pilote", name, theme::PRIMARY);
+            });
+        });
+        if toggle_full {
+            self.toggle_fullscreen(&ctx);
+        }
+    }
+
     /// Draws the whole UI into `ui` (used by eframe and by the offline renderer).
     pub fn draw(&mut self, ui: &mut Ui) {
         self.drain_events();
@@ -378,26 +503,55 @@ impl App {
         theme::paint_background(&ctx);
         let now = Instant::now();
 
-        egui::Panel::top("top_bar")
-            .exact_size(64.0)
-            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 8)))
-            .show(ui, |ui| self.top_bar(ui, now));
+        self.handle_shortcuts(&ctx);
+        let edge = self.is_edge();
+        if edge && !Page::EDGE.contains(&self.page) {
+            self.page = Page::EdgeHud;
+        } else if !edge && !Page::ALL.contains(&self.page) {
+            self.page = Page::Dashboard;
+        }
 
-        egui::Panel::left("nav")
-            .resizable(false)
-            .exact_size(220.0)
-            .frame(egui::Frame::new())
-            .show(ui, |ui| self.side_nav(ui));
+        if edge {
+            egui::Panel::top("edge_bar")
+                .exact_size(EDGE_BAR_HEIGHT)
+                .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 6)))
+                .show(ui, |ui| self.edge_bar(ui, now));
+        } else {
+            egui::Panel::top("top_bar")
+                .exact_size(64.0)
+                .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 8)))
+                .show(ui, |ui| self.top_bar(ui, now));
 
+            egui::Panel::left("nav")
+                .resizable(false)
+                .exact_size(220.0)
+                .frame(egui::Frame::new())
+                .show(ui, |ui| self.side_nav(ui));
+        }
+
+        let margin = if edge {
+            egui::Margin { left: 12, right: 8, top: 8, bottom: 6 }
+        } else {
+            egui::Margin { left: 18, right: 10, top: 14, bottom: 8 }
+        };
         let mut request: Option<ConnectionRequest> = None;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 10, top: 14, bottom: 8 }))
+            .frame(egui::Frame::new().inner_margin(margin))
             .show(ui, |ui| {
                 let stale = self.state.latest.is_some() && self.state.is_stale(now);
                 match self.page {
+                    // Pages that manage their own layout (no outer scroll).
                     Page::Journal => {
                         pages::header(ui, Page::Journal.label(), false);
                         pages::journal::show(ui, &self.state, &mut self.journal);
+                    }
+                    Page::EdgeHud => {
+                        pages::header(ui, Page::EdgeHud.label(), stale);
+                        pages::edge_hud::show(ui, &self.state);
+                    }
+                    Page::Deck => {
+                        let cfg = self.client_config();
+                        pages::actions::show_deck(ui, &mut self.actions, &self.rt, &cfg);
                     }
                     page => {
                         egui::ScrollArea::vertical()
@@ -427,7 +581,7 @@ impl App {
                                             &mut self.settings,
                                         )
                                     }
-                                    Page::Journal => {}
+                                    Page::Journal | Page::EdgeHud | Page::Deck => {}
                                 }
                                 ui.add_space(16.0);
                             });

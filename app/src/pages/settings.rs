@@ -229,6 +229,14 @@ fn preferences_panel(ui: &mut Ui, cfg: &mut AppConfig, state: &mut TelemetryStat
             "Toujours au premier plan",
             "Garde la fenêtre au-dessus des autres (second écran, overlay).",
         );
+        let mut edge = cfg.display_mode == sc_core::DisplayMode::XeneonEdge;
+        pref_row(
+            ui,
+            &mut edge,
+            "Mode écran Xeneon Edge",
+            "Disposition 2560x720 tactile (Corsair Xeneon Edge) : onglets en haut, HUD et deck d'actions. F11 = plein écran.",
+        );
+        cfg.display_mode = if edge { sc_core::DisplayMode::XeneonEdge } else { sc_core::DisplayMode::Standard };
         ui.add_space(8.0);
 
         ui.horizontal(|ui| {

@@ -34,6 +34,19 @@ pub struct AppConfig {
     pub session_log_enabled: bool,
     /// UI: always on top window (for a second screen / overlay)
     pub always_on_top: bool,
+    /// UI layout: standard window or the Corsair Xeneon Edge (2560x720 touch) layout
+    pub display_mode: DisplayMode,
+}
+
+/// UI layout preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayMode {
+    /// Desktop window with a side navigation.
+    #[default]
+    Standard,
+    /// Corsair Xeneon Edge: 14.5" 2560x720 (32:9) touchscreen, horizontal touch tabs.
+    XeneonEdge,
 }
 
 impl Default for AppConfig {
@@ -45,6 +58,7 @@ impl Default for AppConfig {
             history_seconds: 300,
             session_log_enabled: true,
             always_on_top: false,
+            display_mode: DisplayMode::Standard,
         }
     }
 }

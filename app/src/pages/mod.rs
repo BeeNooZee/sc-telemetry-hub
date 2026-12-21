@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod character;
 pub mod dashboard;
+pub mod edge_hud;
 pub mod journal;
 pub mod performance;
 pub mod session;
@@ -21,6 +22,10 @@ pub enum Page {
     Actions,
     Performance,
     Settings,
+    /// Xeneon Edge: single-screen 2560x720 HUD.
+    EdgeHud,
+    /// Xeneon Edge: touch action deck.
+    Deck,
 }
 
 impl Page {
@@ -36,6 +41,37 @@ impl Page {
         Page::Settings,
     ];
 
+    /// Tabs of the Xeneon Edge layout.
+    pub const EDGE: [Page; 10] = [
+        Page::EdgeHud,
+        Page::Vehicle,
+        Page::Character,
+        Page::Weapons,
+        Page::Deck,
+        Page::Journal,
+        Page::Session,
+        Page::Performance,
+        Page::Dashboard,
+        Page::Settings,
+    ];
+
+    /// Short tab label (Xeneon Edge tabs).
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Page::Dashboard => "Bord",
+            Page::Character => "Perso",
+            Page::Vehicle => "Vaisseau",
+            Page::Weapons => "Armes",
+            Page::Session => "Session",
+            Page::Journal => "Journal",
+            Page::Actions => "Actions",
+            Page::Performance => "Perf",
+            Page::Settings => "Réglages",
+            Page::EdgeHud => "HUD",
+            Page::Deck => "Deck",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Page::Dashboard => "Tableau de bord",
@@ -47,6 +83,8 @@ impl Page {
             Page::Actions => "Actions",
             Page::Performance => "Performances",
             Page::Settings => "Paramètres",
+            Page::EdgeHud => "HUD",
+            Page::Deck => "Deck d'actions",
         }
     }
 }

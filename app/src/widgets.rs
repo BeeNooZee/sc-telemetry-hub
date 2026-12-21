@@ -616,3 +616,17 @@ pub fn shield_faces(ui: &mut Ui, faces: &[f32], size: f32) {
         }
     }
 }
+
+// ============================================================ Xeneon Edge
+
+/// True when the page area is very wide and short (Corsair Xeneon Edge, 2560x720 / 32:9):
+/// pages should then lay out in wide rows of columns so they fit without vertical scrolling.
+pub fn is_wide(ui: &Ui) -> bool {
+    let r = ui.ctx().content_rect();
+    r.width() / r.height().max(1.0) > 2.6
+}
+
+/// Usable page height below the top strip in the Xeneon Edge layout (for fitting rows).
+pub fn page_height(ui: &Ui) -> f32 {
+    ui.ctx().content_rect().height() - 64.0 - 14.0
+}

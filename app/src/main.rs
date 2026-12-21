@@ -14,6 +14,9 @@ fn main() -> anyhow::Result<()> {
 
     // `--demo`: run the built-in simulated game (sc-mock) instead of the real game stream.
     let demo = std::env::args().any(|a| a == "--demo");
+    // `--edge`: Corsair Xeneon Edge layout (2560x720 touchscreen), saved config otherwise.
+    let edge_flag = std::env::args().any(|a| a == "--edge");
+    let edge = edge_flag || sc_core::AppConfig::load().display_mode == sc_core::DisplayMode::XeneonEdge;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -24,8 +27,8 @@ fn main() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SC Telemetry Hub")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_inner_size(if edge { [2560.0, 720.0] } else { [1280.0, 800.0] })
+            .with_min_inner_size(if edge { [1280.0, 400.0] } else { [900.0, 560.0] }),
         ..Default::default()
     };
 
@@ -34,7 +37,11 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(cc, runtime, demo)))
+            let mut app = app::App::new(cc, runtime, demo);
+            if edge_flag {
+                app.set_display_mode(sc_core::DisplayMode::XeneonEdge);
+            }
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("eframe: {e}"))

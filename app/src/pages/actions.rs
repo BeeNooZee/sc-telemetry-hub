@@ -679,3 +679,8 @@ fn spinner_ring(ui: &Ui, rect: Rect, t: f64, color: Color32) {
     }
     p.circle_stroke(c, r * 0.55, Stroke::new(1.0, alpha(color, 0.3)));
 }
+
+/// Xeneon Edge touch deck: big Stream-Deck-like buttons for game actions.
+pub fn show_deck(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
+    show(ui, st, rt, cfg);
+}
