@@ -14,11 +14,9 @@ sc-core = { path = "crates/sc-core" }
 tonic = "0.12"
 tonic-build = "0.12"
 prost = "0.13"
-prost-types = "0.13"
 protox = "0.7"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
-futures = "0.3"
 anyhow = "1"
 thiserror = "1"
 tracing = "0.1"

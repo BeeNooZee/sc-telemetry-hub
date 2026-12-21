@@ -3,6 +3,7 @@ name = "sc-telemetry-hub"
 description = "Star Citizen companion dashboard using the official 5.0 Telemetry API"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "sc-telemetry-hub"
@@ -12,6 +13,7 @@ path = "src/main.rs"
 sc-proto.workspace = true
 sc-client.workspace = true
 sc-core.workspace = true
+sc-mock = { path = "../crates/sc-mock" }
 tokio.workspace = true
 eframe.workspace = true
 egui.workspace = true
@@ -20,3 +22,4 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 chrono.workspace = true
+directories.workspace = true

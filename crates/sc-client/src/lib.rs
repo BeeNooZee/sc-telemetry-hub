@@ -4,8 +4,14 @@
 //! - [`ClientConfig`], [`ConnectionStatus`], [`ClientEvent`], [`ClientError`]
 //! - [`TelemetryHandle::spawn`], [`TelemetryHandle::update_config`], [`TelemetryHandle::shutdown`]
 //! - [`list_actions`], [`trigger_action`]
+//!
+//! Extra public items: [`describe_status`], [`validate_config`].
+
+mod conn;
+mod stream;
 
 use sc_proto::{TelemetryStreamResponse, TriggerGameActionResponse, TriggerableAction};
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientConfig {
@@ -54,9 +60,46 @@ pub enum ClientError {
     Status { code: tonic::Code, message: String },
 }
 
+impl From<tonic::Status> for ClientError {
+    fn from(s: tonic::Status) -> Self {
+        ClientError::Status { code: s.code(), message: s.message().to_string() }
+    }
+}
+
+/// Check that the endpoint parses and the passphrase is printable ASCII, without connecting.
+pub fn validate_config(config: &ClientConfig) -> Result<(), ClientError> {
+    conn::endpoint(config)?;
+    conn::AuthInterceptor::new(&config.passphrase)?;
+    Ok(())
+}
+
+/// French, user-friendly hint explaining a connection status (for display in the UI).
+pub fn describe_status(status: &ConnectionStatus) -> String {
+    const MENU: &str = "Options > Comms, FOIP, VR & Head Tracking";
+    match status {
+        ConnectionStatus::Disconnected => "Déconnecté.".to_string(),
+        ConnectionStatus::Connecting => "Connexion au jeu en cours…".to_string(),
+        ConnectionStatus::Connected => "Connecté : réception de la télémétrie.".to_string(),
+        ConnectionStatus::AuthFailed(_) => format!(
+            "Passphrase invalide : copie-la depuis {MENU} > Game Telemetry Passphrase \
+             (elle change si tu en génères une nouvelle)."
+        ),
+        ConnectionStatus::RateLimited(_) => {
+            "Trop de tentatives avec une mauvaise passphrase : nouvel essai dans un instant."
+                .to_string()
+        }
+        ConnectionStatus::Unavailable(_) => format!(
+            "Jeu non lancé ou télémétrie désactivée : {MENU} > Game Telemetry = Oui \
+             (et une passphrase doit être générée)."
+        ),
+        ConnectionStatus::Error(msg) => format!("Erreur de connexion : {msg}"),
+    }
+}
+
 /// Handle to the background streaming task (auto-reconnect with backoff).
 pub struct TelemetryHandle {
-    // implementation-defined
+    config_tx: watch::Sender<ClientConfig>,
+    shutdown_tx: watch::Sender<bool>,
 }
 
 impl TelemetryHandle {
@@ -68,26 +111,35 @@ impl TelemetryHandle {
         config: ClientConfig,
         on_event: std::sync::Arc<dyn Fn() + Send + Sync>,
     ) -> (Self, std::sync::mpsc::Receiver<ClientEvent>) {
-        let _ = (rt, config, on_event);
-        todo!("agent: client")
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (config_tx, config_rx) = watch::channel(config);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        rt.spawn(stream::run(config_rx, shutdown_rx, tx, on_event));
+        (Self { config_tx, shutdown_tx }, rx)
     }
 
     /// Replace endpoint/passphrase; the stream reconnects with the new values.
     pub fn update_config(&self, config: ClientConfig) {
-        let _ = config;
-        todo!("agent: client")
+        self.config_tx.send_replace(config);
     }
 
     /// Stop the background task.
     pub fn shutdown(&self) {
-        todo!("agent: client")
+        self.shutdown_tx.send_replace(true);
+    }
+}
+
+impl Drop for TelemetryHandle {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
 /// ListTriggerableActions (requires "Game Telemetry Actions" = Yes in game).
 pub async fn list_actions(config: &ClientConfig) -> Result<Vec<TriggerableAction>, ClientError> {
-    let _ = config;
-    todo!("agent: client")
+    let mut client = conn::connect(config).await?;
+    let resp = client.list_triggerable_actions(sc_proto::ListTriggerableActionsRequest {}).await?;
+    Ok(resp.into_inner().actions)
 }
 
 /// TriggerGameAction. `hold_ms` only for holdable actions (clamped to 10 s by the game).
@@ -96,6 +148,7 @@ pub async fn trigger_action(
     action_name: &str,
     hold_ms: Option<u32>,
 ) -> Result<TriggerGameActionResponse, ClientError> {
-    let _ = (config, action_name, hold_ms);
-    todo!("agent: client")
+    let mut client = conn::connect(config).await?;
+    let req = sc_proto::TriggerGameActionRequest { action_name: action_name.to_string(), hold_ms };
+    Ok(client.trigger_game_action(req).await?.into_inner())
 }

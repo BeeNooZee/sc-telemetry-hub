@@ -3,6 +3,7 @@ name = "sc-core"
 description = "Telemetry state aggregation, session analytics, history and config persistence"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 sc-proto.workspace = true

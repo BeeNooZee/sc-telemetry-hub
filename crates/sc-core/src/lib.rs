@@ -10,6 +10,15 @@ use std::time::{Duration, Instant};
 use sc_proto::TelemetryStreamResponse;
 use serde::{Deserialize, Serialize};
 
+pub mod fmt;
+mod logger;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub use logger::SessionLogger;
+pub use state::SessionSummary;
+
 /// Persisted user configuration (TOML in the OS config dir, e.g.
 /// %APPDATA%\sc-telemetry-hub\config.toml).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,10 +50,48 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    pub fn path() -> Option<std::path::PathBuf> { todo!("agent: core") }
+    pub fn path() -> Option<std::path::PathBuf> {
+        project_dirs().map(|d| d.config_dir().join("config.toml"))
+    }
     /// Missing/corrupt file -> Default.
-    pub fn load() -> Self { todo!("agent: core") }
-    pub fn save(&self) -> anyhow::Result<()> { todo!("agent: core") }
+    pub fn load() -> Self {
+        match Self::path() {
+            Some(p) => Self::load_from(&p),
+            None => {
+                tracing::warn!("no config directory available, using default config");
+                Self::default()
+            }
+        }
+    }
+    pub fn save(&self) -> anyhow::Result<()> {
+        let p = Self::path().ok_or_else(|| anyhow::anyhow!("no config directory available"))?;
+        self.save_to(&p)
+    }
+    /// Load from an explicit path. Missing/corrupt file -> Default (corrupt logs a warning).
+    pub fn load_from(path: &std::path::Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match toml::from_str::<AppConfig>(&text) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    tracing::warn!("corrupt config {}: {e}; using defaults", path.display());
+                    Self::default()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                tracing::warn!("cannot read config {}: {e}; using defaults", path.display());
+                Self::default()
+            }
+        }
+    }
+    /// Save to an explicit path, creating parent directories.
+    pub fn save_to(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, toml::to_string_pretty(self)?)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +124,32 @@ pub struct History {
 }
 
 impl History {
-    pub fn push(&mut self, t: f64, v: f64, max_age_s: f64) { let _ = (t, v, max_age_s); todo!("agent: core") }
+    pub fn push(&mut self, t: f64, v: f64, max_age_s: f64) {
+        if !v.is_finite() || !t.is_finite() {
+            return;
+        }
+        self.points.push_back([t, v]);
+        let cutoff = t - max_age_s;
+        while self.points.front().is_some_and(|p| p[0] < cutoff) {
+            self.points.pop_front();
+        }
+    }
+    pub fn clear(&mut self) {
+        self.points.clear();
+    }
+    pub fn len(&self) -> usize {
+        self.points.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+    /// (min, max) of the values, None if empty.
+    pub fn min_max(&self) -> Option<(f64, f64)> {
+        self.points.iter().fold(None, |acc, p| match acc {
+            None => Some((p[1], p[1])),
+            Some((lo, hi)) => Some((lo.min(p[1]), hi.max(p[1]))),
+        })
+    }
     pub fn as_vec(&self) -> Vec<[f64; 2]> { self.points.iter().copied().collect() }
     pub fn last(&self) -> Option<f64> { self.points.back().map(|p| p[1]) }
 }
@@ -117,12 +189,14 @@ pub struct SessionStats {
     /// Distinct location display names visited, in order
     pub locations_visited: Vec<String>,
     pub vehicles_used: Vec<String>,
+    /// Wall-clock time the session started (same moment as `started`)
+    pub started_at: Option<chrono::DateTime<chrono::Local>>,
 }
 
 #[derive(Debug, Default)]
 pub struct TelemetryState {
-    /// Latest full frame (sub-frames are kept from the last frame that contained them,
-    /// see `last_vehicle_at` etc. to know staleness)
+    /// Latest frame, stored as received. Sub-frames are partial: an absent `vehicle`
+    /// means "not controlling a vehicle", absent `actor` means "no local player", etc.
     pub latest: Option<TelemetryStreamResponse>,
     pub last_frame_at: Option<Instant>,
     pub rate: FrameRate,
@@ -143,18 +217,14 @@ pub struct TelemetryState {
     pub ping: History,
     pub server_fps: History,
     pub history_seconds: f64,
+    /// Last known details of the tracked contract. The stream only sends details once per
+    /// revision, so this keeps them; cleared when the player stops tracking a contract.
+    pub contract: Option<sc_proto::ContractDetails>,
+    /// Events added since the last `drain_new_events` call (bounded).
+    pending_events: Vec<EventLogEntry>,
+    tracker: state::Tracker,
 }
 
-impl TelemetryState {
-    pub fn new(history_seconds: u32) -> Self { let _ = history_seconds; todo!("agent: core") }
-    /// Feed one frame. Updates latest, histories, session stats and derived events.
-    pub fn ingest(&mut self, frame: TelemetryStreamResponse, now: Instant) { let _ = (frame, now); todo!("agent: core") }
-    /// Add a system/info event (e.g. connection status changes from the app).
-    pub fn push_event(&mut self, kind: EventKind, message: impl Into<String>) { let _ = (kind, message); todo!("agent: core") }
-    /// True if no frame for > 2 s.
-    pub fn is_stale(&self, now: Instant) -> bool { let _ = now; todo!("agent: core") }
-    /// Reset session stats (keeps latest frame).
-    pub fn reset_session(&mut self) { todo!("agent: core") }
-    /// Export the session summary + event log as JSON to `path`.
-    pub fn export_session(&self, path: &std::path::Path) -> anyhow::Result<()> { let _ = path; todo!("agent: core") }
+pub(crate) fn project_dirs() -> Option<directories::ProjectDirs> {
+    directories::ProjectDirs::from("", "", "sc-telemetry-hub")
 }

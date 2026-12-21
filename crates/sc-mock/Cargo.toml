@@ -3,6 +3,11 @@ name = "sc-mock"
 description = "Fake Star Citizen telemetry server for development without the game"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "sc_mock"
+path = "src/lib.rs"
 
 [[bin]]
 name = "sc-mock"
@@ -12,8 +17,7 @@ path = "src/main.rs"
 sc-proto.workspace = true
 tonic.workspace = true
 tokio.workspace = true
-tokio-stream.workspace = true
-futures.workspace = true
+tokio-stream = { workspace = true, features = ["net", "sync"] }
 clap.workspace = true
 rand.workspace = true
 tracing.workspace = true

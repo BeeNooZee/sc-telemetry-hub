@@ -3,12 +3,14 @@ name = "sc-client"
 description = "Async client for the Star Citizen Telemetry gRPC API (auth, auto-reconnect, actions)"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 sc-proto.workspace = true
 tonic.workspace = true
 tokio.workspace = true
-tokio-stream.workspace = true
-futures.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tokio-stream = { workspace = true, features = ["net"] }

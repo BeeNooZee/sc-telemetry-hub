@@ -1,0 +1,909 @@
+//! `TelemetryState` implementation: frame ingestion, frame rate, session stats, derived events.
+
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use sc_proto::{
+    game_event::GameEventType, ActorLocomotionState, GameState, Gauge, QuantumTravelState,
+    TelemetryStreamResponse, VehicleComponentDeploymentState, VehicleState,
+};
+
+use crate::fmt::{fmt_decimal, fmt_uec, fmt_uec_delta, label_game_state, label_master_mode};
+use crate::{EventKind, EventLogEntry, History, SessionStats, TelemetryState};
+
+/// Max entries kept in `TelemetryState::events`.
+pub const MAX_EVENTS: usize = 500;
+/// Max entries buffered for `drain_new_events` if the app never drains.
+const MAX_PENDING: usize = 2_000;
+/// No frame for longer than this -> stale.
+const STALE_AFTER: Duration = Duration::from_secs(2);
+/// Minimum interval between two history samples (~10 Hz).
+const SAMPLE_INTERVAL_S: f64 = 0.099;
+/// dt clamp for distance integration.
+const MAX_DT_DISTANCE: f64 = 0.5;
+/// dt clamp for time accumulation.
+const MAX_DT_TIME: f64 = 2.0;
+/// Vehicle must be absent this long before we log "left vehicle" (absorbs flicker).
+const VEHICLE_EXIT_DEBOUNCE: Duration = Duration::from_secs(1);
+/// A contract that stops being tracked counts as completed if UEC rises within this window.
+const CONTRACT_PAYOUT_WINDOW: Duration = Duration::from_secs(15);
+/// uec_per_hour is only computed after this much session time.
+const MIN_RATE_DURATION: Duration = Duration::from_secs(60);
+
+/// Threshold alarm with hysteresis.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Alarm {
+    active: bool,
+}
+
+impl Alarm {
+    /// Triggers when `v < on`, clears when `v > off`. Returns Some(true) on trigger.
+    fn below(&mut self, v: f32, on: f32, off: f32) -> Option<bool> {
+        if !self.active && v < on {
+            self.active = true;
+            Some(true)
+        } else if self.active && v > off {
+            self.active = false;
+            Some(false)
+        } else {
+            None
+        }
+    }
+    /// Triggers when `v > on`, clears when `v < off`.
+    fn above(&mut self, v: f32, on: f32, off: f32) -> Option<bool> {
+        self.below(-v, -on, -off)
+    }
+}
+
+/// Internal transition-tracking state.
+#[derive(Debug, Default)]
+pub(crate) struct Tracker {
+    t0: Option<Instant>,
+    last_processed: Option<Instant>,
+    last_sample_t: Option<f64>,
+    last_seq: Option<u64>,
+    arrivals: VecDeque<Instant>,
+
+    game_state: Option<i32>,
+    shard: Option<String>,
+
+    location: Option<String>,
+    jurisdiction: Option<Option<String>>,
+    armistice: Option<bool>,
+
+    in_vehicle: bool,
+    vehicle_name: Option<String>,
+    vehicle_absent_since: Option<Instant>,
+    master_mode: Option<i32>,
+    qt_state: Option<i32>,
+    qt_destination: Option<String>,
+    gear: Option<i32>,
+    shields_low: Alarm,
+    hull_band: u8,
+
+    uec: Option<i64>,
+    crime: Option<u32>,
+
+    contract_key: Option<String>,
+    objective: Option<String>,
+    completed_contracts: HashSet<String>,
+    untracked_contract: Option<(String, String, Instant)>,
+
+    health_low: Alarm,
+    oxygen_low: Alarm,
+    hunger_low: Alarm,
+    thirst_low: Alarm,
+    temp_low: Alarm,
+    temp_high: Alarm,
+    overdose: Alarm,
+    radiation: Alarm,
+    breathable: Option<bool>,
+}
+
+impl Tracker {
+    fn reset_vehicle(&mut self) {
+        self.master_mode = None;
+        self.qt_state = None;
+        self.qt_destination = None;
+        self.gear = None;
+        self.shields_low = Alarm::default();
+        self.hull_band = 0;
+    }
+}
+
+/// Serializable summary of [`SessionStats`] (durations in seconds).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub started_at: Option<chrono::DateTime<chrono::Local>>,
+    pub duration_s: f64,
+    pub uec_start: Option<i64>,
+    pub uec_current: Option<i64>,
+    pub uec_delta: i64,
+    pub uec_per_hour: f64,
+    pub deaths: u32,
+    pub downs: u32,
+    pub respawns: u32,
+    pub quantum_jumps: u32,
+    pub time_in_quantum_s: f64,
+    pub time_in_vehicle_s: f64,
+    pub time_on_foot_s: f64,
+    pub time_eva_s: f64,
+    pub distance_flown_m: f64,
+    pub max_speed: f32,
+    pub max_g: f32,
+    pub contracts_completed: u32,
+    pub max_crime_stat: u32,
+    pub locations_visited: Vec<String>,
+    pub vehicles_used: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct SessionExport<'a> {
+    exported_at: chrono::DateTime<chrono::Local>,
+    summary: SessionSummary,
+    events: Vec<&'a EventLogEntry>,
+}
+
+impl SessionStats {
+    /// Session duration so far (zero if not started).
+    pub fn duration(&self, now: Instant) -> Duration {
+        self.started
+            .map(|s| now.saturating_duration_since(s))
+            .unwrap_or_default()
+    }
+
+    pub fn summary(&self, now: Instant) -> SessionSummary {
+        SessionSummary {
+            started_at: self.started_at,
+            duration_s: self.duration(now).as_secs_f64(),
+            uec_start: self.uec_start,
+            uec_current: self.uec_current,
+            uec_delta: self.uec_delta,
+            uec_per_hour: self.uec_per_hour,
+            deaths: self.deaths,
+            downs: self.downs,
+            respawns: self.respawns,
+            quantum_jumps: self.quantum_jumps,
+            time_in_quantum_s: self.time_in_quantum.as_secs_f64(),
+            time_in_vehicle_s: self.time_in_vehicle.as_secs_f64(),
+            time_on_foot_s: self.time_on_foot.as_secs_f64(),
+            time_eva_s: self.time_eva.as_secs_f64(),
+            distance_flown_m: self.distance_flown_m,
+            max_speed: self.max_speed,
+            max_g: self.max_g,
+            contracts_completed: self.contracts_completed,
+            max_crime_stat: self.max_crime_stat,
+            locations_visited: self.locations_visited.clone(),
+            vehicles_used: self.vehicles_used.clone(),
+        }
+    }
+}
+
+fn ratio(g: &Gauge) -> Option<f32> {
+    (g.max > 0.0).then(|| g.current / g.max)
+}
+
+fn pct(r: f32) -> String {
+    format!("{} %", (r * 100.0).round() as i64)
+}
+
+fn push_unique(v: &mut Vec<String>, s: &str) {
+    if !s.is_empty() && !v.iter().any(|x| x == s) {
+        v.push(s.to_string());
+    }
+}
+
+fn vehicle_display_name(v: &VehicleState) -> String {
+    if v.name.is_empty() {
+        v.class_name.clone()
+    } else {
+        v.name.clone()
+    }
+}
+
+impl TelemetryState {
+    pub fn new(history_seconds: u32) -> Self {
+        Self {
+            history_seconds: f64::from(history_seconds.max(1)),
+            ..Default::default()
+        }
+    }
+
+    /// Add a system/info event (e.g. connection status changes from the app).
+    pub fn push_event(&mut self, kind: EventKind, message: impl Into<String>) {
+        let entry = EventLogEntry {
+            at: chrono::Local::now(),
+            kind,
+            message: message.into(),
+        };
+        tracing::debug!(?kind, "{}", entry.message);
+        self.events.push_back(entry.clone());
+        while self.events.len() > MAX_EVENTS {
+            self.events.pop_front();
+        }
+        self.pending_events.push(entry);
+        if self.pending_events.len() > MAX_PENDING {
+            let excess = self.pending_events.len() - MAX_PENDING;
+            self.pending_events.drain(..excess);
+        }
+    }
+
+    /// Events added since the previous call (oldest first), for logging/notifications.
+    pub fn drain_new_events(&mut self) -> Vec<EventLogEntry> {
+        std::mem::take(&mut self.pending_events)
+    }
+
+    /// True if no frame for > 2 s.
+    pub fn is_stale(&self, now: Instant) -> bool {
+        match self.last_frame_at {
+            Some(t) => now.saturating_duration_since(t) > STALE_AFTER,
+            None => true,
+        }
+    }
+
+    /// Seconds elapsed on the history time axis (0 before the first frame).
+    pub fn chart_time(&self, now: Instant) -> f64 {
+        self.tracker
+            .t0
+            .map(|t0| now.saturating_duration_since(t0).as_secs_f64())
+            .unwrap_or(0.0)
+    }
+
+    /// Reset session stats (keeps latest frame).
+    pub fn reset_session(&mut self) {
+        let now = Instant::now();
+        let prev = std::mem::take(&mut self.session);
+        self.events.clear();
+        self.pending_events.clear();
+        for h in self.histories_mut() {
+            h.clear();
+        }
+        let tr = &mut self.tracker;
+        tr.t0 = None;
+        tr.last_sample_t = None;
+        tr.completed_contracts.clear();
+        tr.untracked_contract = None;
+        // Restart the session immediately if we are in game.
+        if tr.game_state == Some(GameState::InGame as i32) {
+            self.session.started = Some(now);
+            self.session.started_at = Some(chrono::Local::now());
+            self.session.uec_start = prev.uec_current.filter(|&u| u != 0);
+            self.session.uec_current = prev.uec_current;
+        }
+        if let Some(loc) = tr.location.clone() {
+            self.session.locations_visited.push(loc);
+        }
+        if tr.in_vehicle {
+            if let Some(v) = tr.vehicle_name.clone() {
+                self.session.vehicles_used.push(v);
+            }
+        }
+        // Current contract (if already complete) must not be counted again.
+        if let (Some(c), Some(key)) = (&self.contract, &self.tracker.contract_key) {
+            if c.objectives_total > 0 && c.objectives_completed >= c.objectives_total {
+                self.tracker.completed_contracts.insert(key.clone());
+            }
+        }
+    }
+
+    /// Export the session summary + event log as JSON to `path`.
+    pub fn export_session(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        let export = SessionExport {
+            exported_at: chrono::Local::now(),
+            summary: self.session.summary(Instant::now()),
+            events: self.events.iter().collect(),
+        };
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&export)?)?;
+        Ok(())
+    }
+
+    fn histories_mut(&mut self) -> [&mut History; 13] {
+        [
+            &mut self.speed,
+            &mut self.altitude,
+            &mut self.g_force,
+            &mut self.shields,
+            &mut self.hull,
+            &mut self.health,
+            &mut self.oxygen,
+            &mut self.heart_rate,
+            &mut self.body_temp,
+            &mut self.uec,
+            &mut self.fps,
+            &mut self.ping,
+            &mut self.server_fps,
+        ]
+    }
+
+    /// Feed one frame. Updates latest, histories, session stats and derived events.
+    pub fn ingest(&mut self, frame: TelemetryStreamResponse, now: Instant) {
+        let was_stale = self.is_stale(now);
+        self.last_frame_at = Some(now);
+
+        // --- sequence / dropped frames ---
+        if let Some(h) = &frame.header {
+            let seq = h.sequence;
+            match self.tracker.last_seq {
+                // Same frame sent again: nothing new.
+                Some(p) if seq == p => return,
+                Some(p) if seq > p => {
+                    // Gaps across a stall/reconnect are not counted as drops.
+                    if !was_stale {
+                        self.rate.dropped += seq - p - 1;
+                    }
+                }
+                Some(_) => {
+                    self.push_event(
+                        EventKind::System,
+                        "Flux de télémétrie réinitialisé (redémarrage du jeu ?)",
+                    );
+                }
+                None => {}
+            }
+            self.tracker.last_seq = Some(seq);
+        }
+
+        // --- frame rate (1 s sliding window) ---
+        self.rate.total += 1;
+        let arr = &mut self.tracker.arrivals;
+        arr.push_back(now);
+        while arr
+            .front()
+            .is_some_and(|&t| now.saturating_duration_since(t) > Duration::from_secs(1))
+        {
+            arr.pop_front();
+        }
+        if arr.len() >= 2 {
+            let span = now.saturating_duration_since(arr[0]).as_secs_f64();
+            if span > 0.0 {
+                self.rate.hz = (arr.len() - 1) as f64 / span;
+            }
+        } else {
+            self.rate.hz = 0.0;
+        }
+
+        // --- time base ---
+        let dt = self
+            .tracker
+            .last_processed
+            .map(|t| now.saturating_duration_since(t).as_secs_f64())
+            .unwrap_or(0.0);
+        self.tracker.last_processed = Some(now);
+        let t0 = *self.tracker.t0.get_or_insert(now);
+        let t = now.saturating_duration_since(t0).as_secs_f64();
+
+        let in_game = self.process_game(&frame, now);
+        self.process_game_events(&frame);
+        self.process_actor(&frame, now, in_game);
+        self.process_vehicle(&frame, now);
+        if self.session.started.is_some() && in_game {
+            self.accumulate(&frame, dt);
+        }
+        self.update_rates(now);
+        self.sample_histories(&frame, t);
+
+        self.latest = Some(frame);
+    }
+
+    fn process_game(&mut self, frame: &TelemetryStreamResponse, now: Instant) -> bool {
+        let Some(g) = &frame.game else {
+            return self.tracker.game_state == Some(GameState::InGame as i32);
+        };
+        if self.tracker.game_state != Some(g.state) {
+            self.tracker.game_state = Some(g.state);
+            self.push_event(EventKind::System, label_game_state(g.state));
+        }
+        let in_game = g.state == GameState::InGame as i32;
+        if in_game && self.session.started.is_none() {
+            self.session.started = Some(now);
+            self.session.started_at = Some(chrono::Local::now());
+        }
+        if let Some(d) = &g.debug {
+            let shard = d
+                .shard_name
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| d.shard_id.clone().filter(|s| !s.is_empty()));
+            if let Some(s) = shard {
+                if self.tracker.shard.as_deref() != Some(s.as_str()) {
+                    self.push_event(EventKind::System, format!("Shard : {s}"));
+                    self.tracker.shard = Some(s);
+                }
+            }
+        }
+        in_game
+    }
+
+    fn process_game_events(&mut self, frame: &TelemetryStreamResponse) {
+        let Some(ev) = &frame.events else { return };
+        let seat = frame
+            .actor
+            .as_ref()
+            .and_then(|a| a.state.as_ref())
+            .map(|s| s.seat_name.clone())
+            .unwrap_or_default();
+        for e in &ev.events {
+            let msg = match GameEventType::try_from(e.r#type) {
+                Ok(GameEventType::ActorSpawn) => "Apparition du personnage".to_string(),
+                Ok(GameEventType::ActorDead) => {
+                    self.session.deaths += 1;
+                    "Mort du personnage".to_string()
+                }
+                Ok(GameEventType::ActorDowned) => {
+                    self.session.downs += 1;
+                    "Personnage à terre".to_string()
+                }
+                Ok(GameEventType::ActorRespawn) => {
+                    self.session.respawns += 1;
+                    "Réapparition".to_string()
+                }
+                Ok(GameEventType::ActorEnterSeat) => {
+                    if seat.is_empty() {
+                        "Entrée dans un siège".to_string()
+                    } else {
+                        format!("Entrée dans le siège : {seat}")
+                    }
+                }
+                Ok(GameEventType::ActorLeaveSeat) => "Sortie du siège".to_string(),
+                _ => format!("Événement de jeu inconnu ({})", e.r#type),
+            };
+            self.push_event(EventKind::Game, msg);
+        }
+    }
+
+    fn process_actor(&mut self, frame: &TelemetryStreamResponse, now: Instant, in_game: bool) {
+        let Some(actor) = &frame.actor else { return };
+
+        if let Some(st) = &actor.state {
+            // Location
+            if let Some(loc) = &st.location {
+                if let Some(last) = loc.hierarchy.last().filter(|l| !l.display_name.is_empty()) {
+                    let name = last.display_name.clone();
+                    if self.tracker.location.as_deref() != Some(name.as_str()) {
+                        self.push_event(EventKind::Location, format!("Arrivée : {name}"));
+                        push_unique(&mut self.session.locations_visited, &name);
+                        self.tracker.location = Some(name);
+                    }
+                }
+                let jur = loc
+                    .jurisdiction
+                    .as_ref()
+                    .map(|j| j.display_name.clone())
+                    .filter(|s| !s.is_empty());
+                if let Some(prev) = &self.tracker.jurisdiction {
+                    if *prev != jur {
+                        let msg = match &jur {
+                            Some(j) => format!("Juridiction : {j}"),
+                            None => "Hors de toute juridiction".to_string(),
+                        };
+                        self.push_event(EventKind::Location, msg);
+                    }
+                }
+                self.tracker.jurisdiction = Some(jur);
+                let az = loc.armistice_zone;
+                if self.tracker.armistice != Some(az) {
+                    if az {
+                        self.push_event(EventKind::Location, "Entrée en zone d'armistice");
+                    } else if self.tracker.armistice.is_some() {
+                        self.push_event(EventKind::Location, "Sortie de la zone d'armistice");
+                    }
+                    self.tracker.armistice = Some(az);
+                }
+            }
+
+            // Contract (before UEC so a payout right after untracking is attributed)
+            match &st.tracked_contract {
+                Some(tc) => {
+                    if let Some(d) = &tc.details {
+                        let key = if d.contract_id.is_empty() {
+                            d.title.clone()
+                        } else {
+                            d.contract_id.clone()
+                        };
+                        if self.tracker.contract_key.as_deref() != Some(key.as_str()) {
+                            self.push_event(
+                                EventKind::Economy,
+                                format!("Nouveau contrat suivi : {}", d.title),
+                            );
+                            self.tracker.contract_key = Some(key.clone());
+                            self.tracker.objective = None;
+                        }
+                        let obj = d
+                            .current_objective
+                            .as_ref()
+                            .map(|o| o.text.clone())
+                            .filter(|s| !s.is_empty());
+                        if obj.is_some() && obj != self.tracker.objective {
+                            self.push_event(
+                                EventKind::Economy,
+                                format!("Objectif : {}", obj.as_deref().unwrap_or_default()),
+                            );
+                        }
+                        if obj.is_some() {
+                            self.tracker.objective = obj;
+                        }
+                        if d.objectives_total > 0
+                            && d.objectives_completed >= d.objectives_total
+                            && self.tracker.completed_contracts.insert(key)
+                        {
+                            self.session.contracts_completed += 1;
+                            self.push_event(
+                                EventKind::Economy,
+                                format!("Contrat terminé : {}", d.title),
+                            );
+                        }
+                        self.contract = Some(d.clone());
+                    }
+                }
+                None => {
+                    if let Some(c) = self.contract.take() {
+                        let key = self.tracker.contract_key.take().unwrap_or_default();
+                        if !self.tracker.completed_contracts.contains(&key) {
+                            self.tracker.untracked_contract = Some((key, c.title.clone(), now));
+                        }
+                        self.push_event(
+                            EventKind::Economy,
+                            format!("Contrat plus suivi : {}", c.title),
+                        );
+                    }
+                    self.tracker.contract_key = None;
+                    self.tracker.objective = None;
+                }
+            }
+
+            // UEC
+            let bal = st.uec_balance;
+            let had_start = self.session.uec_start.is_some();
+            if !had_start && in_game && bal != 0 {
+                self.session.uec_start = Some(bal);
+            }
+            if let Some(prev) = self.tracker.uec {
+                if prev != bal && had_start {
+                    self.push_event(
+                        EventKind::Economy,
+                        format!("{} (solde : {})", fmt_uec_delta(bal - prev), fmt_uec(bal)),
+                    );
+                    if bal > prev {
+                        if let Some((key, title, at)) = self.tracker.untracked_contract.take() {
+                            if now.saturating_duration_since(at) <= CONTRACT_PAYOUT_WINDOW
+                                && self.tracker.completed_contracts.insert(key)
+                            {
+                                self.session.contracts_completed += 1;
+                                self.push_event(
+                                    EventKind::Economy,
+                                    format!("Contrat terminé : {title}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if self
+                .tracker
+                .untracked_contract
+                .as_ref()
+                .is_some_and(|(_, _, at)| now.saturating_duration_since(*at) > CONTRACT_PAYOUT_WINDOW)
+            {
+                self.tracker.untracked_contract = None;
+            }
+            self.tracker.uec = Some(bal);
+            self.session.uec_current = Some(bal);
+            if let Some(start) = self.session.uec_start {
+                self.session.uec_delta = bal - start;
+            }
+
+            // Crime stat
+            let cs = st.crime_stat;
+            if let Some(prev) = self.tracker.crime {
+                if prev != cs {
+                    self.push_event(
+                        EventKind::Economy,
+                        format!("CrimeStat : {prev} → {cs}"),
+                    );
+                }
+            }
+            self.tracker.crime = Some(cs);
+            self.session.max_crime_stat = self.session.max_crime_stat.max(cs);
+        }
+
+        if let Some(v) = &actor.vitals {
+            if let Some(r) = v.health.as_ref().and_then(ratio) {
+                if self.tracker.health_low.below(r, 0.30, 0.35) == Some(true) {
+                    self.push_event(EventKind::Vitals, format!("Santé faible ({})", pct(r)));
+                }
+            }
+            if let Some(r) = v.oxygen.as_ref().and_then(ratio) {
+                if self.tracker.oxygen_low.below(r, 0.25, 0.30) == Some(true) {
+                    self.push_event(EventKind::Vitals, format!("Oxygène faible ({})", pct(r)));
+                }
+            }
+            if let Some(r) = v.hunger.as_ref().and_then(ratio) {
+                if self.tracker.hunger_low.below(r, 0.20, 0.25) == Some(true) {
+                    self.push_event(EventKind::Vitals, format!("Faim ({})", pct(r)));
+                }
+            }
+            if let Some(r) = v.thirst.as_ref().and_then(ratio) {
+                if self.tracker.thirst_low.below(r, 0.20, 0.25) == Some(true) {
+                    self.push_event(EventKind::Vitals, format!("Soif ({})", pct(r)));
+                }
+            }
+            if let Some(temp) = v.body_temperature.as_ref().map(|g| g.current).filter(|&c| c != 0.0) {
+                if self.tracker.temp_low.below(temp, 35.0, 35.5) == Some(true) {
+                    self.push_event(
+                        EventKind::Vitals,
+                        format!("Hypothermie ({} °C)", fmt_decimal(temp.into(), 1)),
+                    );
+                }
+                if self.tracker.temp_high.above(temp, 39.0, 38.5) == Some(true) {
+                    self.push_event(
+                        EventKind::Vitals,
+                        format!("Hyperthermie ({} °C)", fmt_decimal(temp.into(), 1)),
+                    );
+                }
+            }
+            if self
+                .tracker
+                .overdose
+                .above(v.intoxication_level as f32, 2.5, 2.5)
+                == Some(true)
+            {
+                self.push_event(EventKind::Vitals, "Surdose");
+            }
+        }
+
+        if let Some(env) = &actor.environment {
+            let rad = env.ambient_radiation_rate;
+            if self.tracker.radiation.above(rad, 1.0, 0.5) == Some(true) {
+                self.push_event(
+                    EventKind::Vitals,
+                    format!("Radiations élevées ({})", fmt_decimal(rad.into(), 2)),
+                );
+            }
+            let b = env.breathable_atmosphere;
+            if let Some(prev) = self.tracker.breathable {
+                if prev != b {
+                    let msg = if b {
+                        "Atmosphère respirable"
+                    } else {
+                        "Atmosphère non respirable"
+                    };
+                    self.push_event(EventKind::Vitals, msg);
+                }
+            }
+            self.tracker.breathable = Some(b);
+        }
+    }
+
+    fn process_vehicle(&mut self, frame: &TelemetryStreamResponse, now: Instant) {
+        let Some(v) = frame.vehicle.as_ref().and_then(|f| f.state.as_ref()) else {
+            if self.tracker.in_vehicle {
+                let since = *self.tracker.vehicle_absent_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= VEHICLE_EXIT_DEBOUNCE {
+                    let name = self.tracker.vehicle_name.take().unwrap_or_default();
+                    self.tracker.in_vehicle = false;
+                    self.tracker.vehicle_absent_since = None;
+                    self.tracker.reset_vehicle();
+                    self.push_event(EventKind::Vehicle, format!("Sortie du véhicule : {name}"));
+                }
+            }
+            return;
+        };
+        self.tracker.vehicle_absent_since = None;
+
+        let name = vehicle_display_name(v);
+        if !self.tracker.in_vehicle || self.tracker.vehicle_name.as_deref() != Some(name.as_str()) {
+            self.tracker.reset_vehicle();
+            self.tracker.in_vehicle = true;
+            self.push_event(EventKind::Vehicle, format!("Véhicule : {name}"));
+            push_unique(&mut self.session.vehicles_used, &name);
+            self.tracker.vehicle_name = Some(name);
+        }
+
+        // Master mode
+        if let Some(mm) = &v.master_mode {
+            if let Some(prev) = self.tracker.master_mode {
+                if prev != mm.mode {
+                    self.push_event(
+                        EventKind::Vehicle,
+                        format!("Mode maître : {}", label_master_mode(mm.mode)),
+                    );
+                }
+            }
+            self.tracker.master_mode = Some(mm.mode);
+        }
+
+        // Quantum travel
+        if let Some(qt) = &v.quantum_travel {
+            if let Some(d) = qt.destination.as_ref().filter(|d| !d.display_name.is_empty()) {
+                self.tracker.qt_destination = Some(d.display_name.clone());
+            }
+            let traveling = qt.state == QuantumTravelState::Traveling as i32;
+            let was = self.tracker.qt_state == Some(QuantumTravelState::Traveling as i32);
+            if traveling && !was {
+                self.session.quantum_jumps += 1;
+                let msg = match &self.tracker.qt_destination {
+                    Some(d) => format!("Saut quantique vers {d}"),
+                    None => "Saut quantique".to_string(),
+                };
+                self.push_event(EventKind::Vehicle, msg);
+            } else if !traveling && was {
+                let msg = match self.tracker.qt_destination.take() {
+                    Some(d) => format!("Fin du saut quantique : {d}"),
+                    None => "Fin du saut quantique".to_string(),
+                };
+                self.push_event(EventKind::Vehicle, msg);
+            }
+            if qt.state == QuantumTravelState::Idle as i32 || qt.state == QuantumTravelState::Off as i32 {
+                self.tracker.qt_destination = None;
+            }
+            self.tracker.qt_state = Some(qt.state);
+        }
+
+        // Landing gear
+        if let Some(g) = v.flight.as_ref().and_then(|f| f.state.as_ref()).and_then(|s| s.gear) {
+            if let Some(prev) = self.tracker.gear {
+                if prev != g {
+                    if g == VehicleComponentDeploymentState::Deployed as i32 {
+                        self.push_event(EventKind::Vehicle, "Train d'atterrissage sorti");
+                    } else if g == VehicleComponentDeploymentState::Retracted as i32 {
+                        self.push_event(EventKind::Vehicle, "Train d'atterrissage rentré");
+                    }
+                }
+            }
+            self.tracker.gear = Some(g);
+        }
+
+        // Shields
+        if let Some(s) = &v.shields {
+            match self.tracker.shields_low.below(s.level, 0.25, 0.35) {
+                Some(true) => self.push_event(
+                    EventKind::Vehicle,
+                    format!("Boucliers faibles ({})", pct(s.level)),
+                ),
+                Some(false) => self.push_event(EventKind::Vehicle, "Boucliers rétablis"),
+                None => {}
+            }
+        }
+
+        // Hull
+        if let Some(h) = v.health {
+            let raw = if h < 0.25 {
+                2
+            } else if h < 0.5 {
+                1
+            } else {
+                0
+            };
+            let cur = self.tracker.hull_band;
+            if raw > cur {
+                self.tracker.hull_band = raw;
+                let msg = if raw == 2 {
+                    format!("Coque critique ({})", pct(h))
+                } else {
+                    format!("Coque endommagée ({})", pct(h))
+                };
+                self.push_event(EventKind::Vehicle, msg);
+            } else if raw < cur {
+                let threshold = if cur == 2 { 0.25 } else { 0.5 };
+                if h > threshold + 0.05 {
+                    self.tracker.hull_band = raw;
+                }
+            }
+        }
+    }
+
+    fn accumulate(&mut self, frame: &TelemetryStreamResponse, dt: f64) {
+        let dt_time = Duration::from_secs_f64(dt.clamp(0.0, MAX_DT_TIME));
+        let s = &mut self.session;
+
+        let locomotion = frame
+            .actor
+            .as_ref()
+            .and_then(|a| a.state.as_ref())
+            .map(|st| st.locomotion);
+        let vehicle = frame.vehicle.as_ref().and_then(|v| v.state.as_ref());
+
+        if vehicle.is_some() || locomotion == Some(ActorLocomotionState::Seated as i32) {
+            s.time_in_vehicle += dt_time;
+        } else if locomotion == Some(ActorLocomotionState::OnFoot as i32) {
+            s.time_on_foot += dt_time;
+        } else if locomotion == Some(ActorLocomotionState::Eva as i32) {
+            s.time_eva += dt_time;
+        }
+
+        if let Some(v) = vehicle {
+            if v.quantum_travel.as_ref().map(|q| q.state)
+                == Some(QuantumTravelState::Traveling as i32)
+            {
+                s.time_in_quantum += dt_time;
+            }
+            if let Some(ins) = v.flight.as_ref().and_then(|f| f.instruments.as_ref()) {
+                let speed = ins.speed;
+                if speed.is_finite() && speed >= 0.0 {
+                    s.distance_flown_m += f64::from(speed) * dt.clamp(0.0, MAX_DT_DISTANCE);
+                    s.max_speed = s.max_speed.max(speed);
+                }
+                if let Some(g) = ins.g_meter.as_ref().map(|g| g.current).filter(|g| g.is_finite()) {
+                    s.max_g = s.max_g.max(g.abs());
+                }
+            }
+        }
+    }
+
+    fn update_rates(&mut self, now: Instant) {
+        let s = &mut self.session;
+        let elapsed = s.duration(now);
+        s.uec_per_hour = if s.uec_start.is_some() && elapsed >= MIN_RATE_DURATION {
+            s.uec_delta as f64 / (elapsed.as_secs_f64() / 3600.0)
+        } else {
+            0.0
+        };
+    }
+
+    fn sample_histories(&mut self, frame: &TelemetryStreamResponse, t: f64) {
+        if let Some(last) = self.tracker.last_sample_t {
+            if t >= last && t - last < SAMPLE_INTERVAL_S {
+                return;
+            }
+        }
+        self.tracker.last_sample_t = Some(t);
+        let max_age = self.history_seconds;
+
+        if let Some(v) = frame.vehicle.as_ref().and_then(|v| v.state.as_ref()) {
+            if let Some(ins) = v.flight.as_ref().and_then(|f| f.instruments.as_ref()) {
+                // Quantum travel speeds (~1e7 m/s) would flatten the flight speed chart.
+                let in_quantum = v
+                    .quantum_travel
+                    .as_ref()
+                    .is_some_and(|q| q.state() == sc_proto::QuantumTravelState::Traveling);
+                if !in_quantum {
+                    self.speed.push(t, ins.speed.into(), max_age);
+                }
+                let alt = ins.altitude.unwrap_or(ins.radar_altitude);
+                self.altitude.push(t, alt.into(), max_age);
+                if let Some(g) = &ins.g_meter {
+                    self.g_force.push(t, g.current.into(), max_age);
+                }
+            }
+            if let Some(s) = &v.shields {
+                self.shields.push(t, f64::from(s.level) * 100.0, max_age);
+            }
+            if let Some(h) = v.health {
+                self.hull.push(t, f64::from(h) * 100.0, max_age);
+            }
+        }
+
+        if let Some(actor) = &frame.actor {
+            if let Some(vit) = &actor.vitals {
+                if let Some(r) = vit.health.as_ref().and_then(ratio) {
+                    self.health.push(t, f64::from(r) * 100.0, max_age);
+                }
+                if let Some(r) = vit.oxygen.as_ref().and_then(ratio) {
+                    self.oxygen.push(t, f64::from(r) * 100.0, max_age);
+                }
+                self.heart_rate.push(t, vit.heart_rate.into(), max_age);
+                if let Some(bt) = vit.body_temperature.as_ref().filter(|g| g.current != 0.0) {
+                    self.body_temp.push(t, bt.current.into(), max_age);
+                }
+            }
+            if let Some(st) = &actor.state {
+                self.uec.push(t, st.uec_balance as f64, max_age);
+            }
+        }
+
+        if let Some(d) = frame.game.as_ref().and_then(|g| g.debug.as_ref()) {
+            self.fps.push(t, d.fps.into(), max_age);
+            if let Some(n) = &d.network {
+                self.ping.push(t, n.ping_ms.into(), max_age);
+            }
+            if let Some(s) = &d.server {
+                self.server_fps.push(t, s.fps.into(), max_age);
+            }
+        }
+    }
+}
