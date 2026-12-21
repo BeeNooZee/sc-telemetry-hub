@@ -4,7 +4,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{RichText, Ui};
+use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use sc_client::{ClientConfig, ClientEvent, ConnectionStatus, TelemetryHandle};
 use sc_core::{AppConfig, EventKind, TelemetryState};
 
@@ -80,12 +80,19 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Runtime, demo: bool) -> Self {
-        let config = AppConfig::load();
+        Self::with_context(cc.egui_ctx.clone(), rt, demo, true)
+    }
+
+    /// Builds the app on any egui context. With `connect = false` nothing is started
+    /// (used by the offline screenshot renderer, which feeds `state` directly).
+    pub fn with_context(ctx: egui::Context, rt: tokio::runtime::Runtime, demo: bool, connect: bool) -> Self {
+        let config = if connect { AppConfig::load() } else { AppConfig::default() };
+        let demo = demo && connect;
         let demo_endpoint = if demo { start_demo_server(&rt) } else { None };
         let state = TelemetryState::new(config.history_seconds);
         let mut app = Self {
             rt,
-            ctx: cc.egui_ctx.clone(),
+            ctx,
             config,
             handle: None,
             rx: None,
@@ -101,7 +108,7 @@ impl App {
             session: Default::default(),
             settings: Default::default(),
         };
-        if app.config.auto_connect || app.demo_endpoint.is_some() {
+        if connect && (app.config.auto_connect || app.demo_endpoint.is_some()) {
             app.connect();
         }
         app
@@ -192,173 +199,241 @@ impl App {
         }
     }
 
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    pub fn set_page(&mut self, page: Page) {
+        self.page = page;
+    }
+
+    /// Forces the displayed connection status (screenshots).
+    pub fn set_status_for_display(&mut self, status: ConnectionStatus) {
+        self.status = status;
+    }
+
     fn top_bar(&self, ui: &mut Ui, now: Instant) {
         let s = &self.state;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("SC TELEMETRY HUB").color(theme::ACCENT).strong().size(15.0));
-            if self.demo {
-                widgets::badge(ui, "DÉMO", theme::INFO);
-            }
-            ui.separator();
-            let (text, color, hint) = fmt::connection_status(&self.status);
-            widgets::pill(ui, text, color).on_hover_text(&hint);
-            if !hint.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&hint).color(theme::MUTED).size(11.5)).truncate())
-                    .on_hover_text(&hint);
-            }
-            if self.status == ConnectionStatus::Connected && s.is_stale(now) {
-                widgets::badge(ui, "Flux figé", theme::WARN);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            let sep = |ui: &mut Ui| {
-                ui.label(RichText::new("│").color(theme::CARD_STROKE));
-            };
-            let field = |ui: &mut Ui, k: &str, v: String, c: egui::Color32| {
-                ui.label(RichText::new(k).color(theme::MUTED).size(11.5));
-                ui.label(RichText::new(v).color(c).strong());
-            };
-            let game = data::game(s);
-            let state_txt = game
-                .map(|g| {
-                    let mut t = fmt::label_game_state(g.state).to_string();
-                    if g.menu_open {
-                        t.push_str(" (pause)");
-                    }
-                    t
-                })
-                .unwrap_or_else(|| "—".into());
-            field(ui, "Jeu", state_txt, egui::Color32::WHITE);
-            sep(ui);
-            let astate = data::actor_state(s);
-            let name = astate
-                .map(|a| a.player_name.as_str())
-                .filter(|n| !n.is_empty())
-                .unwrap_or("—");
-            field(ui, "Joueur", name.to_string(), theme::ACCENT);
-            sep(ui);
-            let shard = data::debug(s)
-                .and_then(|d| d.shard_name.clone().or_else(|| d.shard_id.clone()))
-                .unwrap_or_else(|| "—".into());
-            field(ui, "Shard", shard, egui::Color32::WHITE);
-            sep(ui);
-            let hz_color = if s.rate.hz >= 15.0 {
-                theme::GOOD
-            } else if s.rate.hz > 0.0 {
-                theme::WARN
-            } else {
-                theme::MUTED
-            };
-            field(ui, "Flux", format!("{:.1} Hz", s.rate.hz), hz_color);
-            sep(ui);
-            let uec = astate
-                .map(|a| fmt::fmt_uec(a.uec_balance))
-                .unwrap_or_else(|| "—".into());
-            field(ui, "Solde", uec, theme::ACCENT);
-            sep(ui);
-            let (cs, cc) = match astate.map(|a| a.crime_stat) {
-                Some(0) => ("0".to_string(), theme::GOOD),
-                Some(n) => (n.to_string(), theme::BAD),
-                None => ("—".to_string(), theme::MUTED),
-            };
-            field(ui, "CrimeStat", cs, cc);
+        let rect = ui.max_rect();
+        // Strip background + bottom glow line.
+        let p = ui.painter();
+        theme::vertical_gradient(p, rect, theme::alpha(theme::BG_TOP, 0.95), theme::alpha(theme::BG_DEEP, 0.75));
+        let bl = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 1.0), rect.right_bottom());
+        theme::horizontal_gradient(p, bl, theme::alpha(theme::PRIMARY, 0.7), theme::alpha(theme::PRIMARY, 0.05));
+
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            // Page title + location breadcrumb.
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(
+                    RichText::new(self.page.label().to_uppercase())
+                        .font(theme::font_display(20.0))
+                        .color(theme::TEXT_BRIGHT)
+                        .extra_letter_spacing(2.0),
+                );
+                let loc = data::location(s)
+                    .map(data::breadcrumb)
+                    .filter(|b| !b.is_empty())
+                    .unwrap_or_else(|| "Position inconnue".into());
+                ui.label(RichText::new(format!("◇ {loc}")).font(theme::font_mono(12.5)).color(theme::MUTED));
+            });
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (text, color, hint) = fmt::connection_status(&self.status);
+                let connected = self.status == ConnectionStatus::Connected;
+                let stale = connected && s.is_stale(now);
+                widgets::pill(ui, text, if stale { theme::WARN } else { color }).on_hover_text(&hint);
+                widgets::led_dot(ui, if stale { theme::WARN } else { color }, connected);
+                if self.demo {
+                    widgets::badge(ui, "Démo", theme::VIOLET);
+                }
+                chip_sep(ui);
+
+                let astate = data::actor_state(s);
+                let (cs, cc) = match astate.map(|a| a.crime_stat) {
+                    Some(0) => ("0".to_string(), theme::GOOD),
+                    Some(n) => (n.to_string(), theme::BAD),
+                    None => ("—".to_string(), theme::MUTED),
+                };
+                chip(ui, "CrimeStat", &cs, cc);
+                let uec = astate.map(|a| fmt::fmt_uec(a.uec_balance)).unwrap_or_else(|| "—".into());
+                chip(ui, "Solde", &uec, theme::ACCENT);
+                let hz_color = if s.rate.hz >= 15.0 {
+                    theme::GOOD
+                } else if s.rate.hz > 0.0 {
+                    theme::WARN
+                } else {
+                    theme::MUTED
+                };
+                chip(ui, "Flux", &format!("{:.0} Hz", s.rate.hz), hz_color);
+                let shard = data::debug(s)
+                    .and_then(|d| d.shard_name.clone().or_else(|| d.shard_id.clone()))
+                    .unwrap_or_else(|| "—".into());
+                chip(ui, "Shard", &shard, theme::TEXT);
+                let name = astate
+                    .map(|a| a.player_name.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("—");
+                chip(ui, "Pilote", name, theme::PRIMARY);
+            });
         });
     }
 
     fn side_nav(&mut self, ui: &mut Ui) {
-        ui.add_space(8.0);
-        for p in Page::ALL {
-            let selected = self.page == p;
-            let text = RichText::new(p.label()).size(14.5);
-            let text = if selected { text.color(theme::ACCENT).strong() } else { text };
-            let resp = ui.add_sized(
-                [ui.available_width(), 30.0],
-                egui::SelectableLabel::new(selected, text),
+        let rect = ui.max_rect();
+        let p = ui.painter();
+        theme::horizontal_gradient(p, rect, theme::alpha(theme::BG_DEEP, 0.92), theme::alpha(theme::BG_TOP, 0.80));
+        p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, theme::LINE));
+
+        // Logo.
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+            paint_emblem(ui, r);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = -2.0;
+                ui.label(RichText::new("SC").font(theme::font_display(18.0)).color(theme::PRIMARY).extra_letter_spacing(3.0));
+                ui.label(RichText::new("TELEMETRY HUB").font(theme::font_bold(12.0)).color(theme::MUTED).extra_letter_spacing(2.0));
+            });
+        });
+        ui.add_space(18.0);
+
+        let time = ui.input(|i| i.time);
+        for (i, page) in Page::ALL.into_iter().enumerate() {
+            let selected = self.page == page;
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
+            let hovered = resp.hovered();
+            let p = ui.painter();
+            if selected {
+                theme::horizontal_gradient(p, r, theme::alpha(theme::PRIMARY, 0.20), Color32::TRANSPARENT);
+                let bar = Rect::from_min_size(r.left_top(), Vec2::new(3.0, r.height()));
+                p.rect_filled(bar.expand2(Vec2::new(2.0, 0.0)), 0.0, theme::alpha(theme::PRIMARY, 0.25));
+                p.rect_filled(bar, 0.0, theme::PRIMARY);
+                // Moving tick on the right.
+                let y = r.top() + 6.0 + (r.height() - 12.0) * theme::pulse(time, 0.25);
+                p.line_segment([Pos2::new(r.right() - 10.0, y), Pos2::new(r.right() - 4.0, y)], Stroke::new(1.5, theme::PRIMARY));
+            } else if hovered {
+                theme::horizontal_gradient(p, r, theme::alpha(theme::PRIMARY, 0.08), Color32::TRANSPARENT);
+            }
+            let color = if selected {
+                theme::TEXT_BRIGHT
+            } else if hovered {
+                theme::TEXT
+            } else {
+                theme::MUTED
+            };
+            p.text(
+                Pos2::new(r.left() + 18.0, r.center().y),
+                Align2::LEFT_CENTER,
+                format!("{:02}", i + 1),
+                theme::font_mono(12.0),
+                if selected { theme::PRIMARY } else { theme::alpha(theme::MUTED, 0.6) },
+            );
+            p.text(
+                Pos2::new(r.left() + 46.0, r.center().y),
+                Align2::LEFT_CENTER,
+                page.label().to_uppercase(),
+                theme::font_bold(15.0),
+                color,
             );
             if resp.clicked() {
-                self.page = p;
+                self.page = page;
+            }
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
         }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                    .color(theme::MUTED)
-                    .size(11.0),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "Trames : {} · perdues : {}",
-                    self.state.rate.total, self.state.rate.dropped
-                ))
-                .color(theme::MUTED)
-                .size(11.0),
-            );
+
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(12.0);
+            let small = |ui: &mut Ui, t: String| {
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(t).font(theme::font_mono(11.5)).color(theme::alpha(theme::MUTED, 0.8)));
+                });
+            };
+            small(ui, format!("BUILD v{}  ·  API TELEMETRY v1", env!("CARGO_PKG_VERSION")));
+            small(ui, format!("TRAMES {}  ·  PERDUES {}", self.state.rate.total, self.state.rate.dropped));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                let w = ui.available_width() - 16.0;
+                ui.allocate_ui(Vec2::new(w, 10.0), |ui| {
+                    let r = (self.state.rate.hz / 20.0).clamp(0.0, 1.0) as f32;
+                    widgets::seg_bar(ui, r, theme::PRIMARY, 6.0, 20);
+                });
+            });
+            small(ui, "LIAISON TÉLÉMÉTRIE".into());
         });
     }
-}
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    /// Draws the whole UI into `ui` (used by eframe and by the offline renderer).
+    pub fn draw(&mut self, ui: &mut Ui) {
         self.drain_events();
-        self.apply_window_level(ctx);
+        let ctx = ui.ctx().clone();
+        self.apply_window_level(&ctx);
+        theme::paint_background(&ctx);
         let now = Instant::now();
 
-        egui::TopBottomPanel::top("top_bar")
-            .frame(
-                egui::Frame::none()
-                    .fill(theme::CARD_BG)
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
-            )
-            .show(ctx, |ui| self.top_bar(ui, now));
+        egui::Panel::top("top_bar")
+            .exact_size(64.0)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 8)))
+            .show(ui, |ui| self.top_bar(ui, now));
 
-        egui::SidePanel::left("nav")
+        egui::Panel::left("nav")
             .resizable(false)
-            .exact_width(180.0)
-            .show(ctx, |ui| self.side_nav(ui));
+            .exact_size(220.0)
+            .frame(egui::Frame::new())
+            .show(ui, |ui| self.side_nav(ui));
 
         let mut request: Option<ConnectionRequest> = None;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let stale = self.state.latest.is_some() && self.state.is_stale(now);
-            match self.page {
-                Page::Journal => {
-                    // The journal manages its own scroll area.
-                    pages::header(ui, Page::Journal.label(), false);
-                    pages::journal::show(ui, &self.state, &mut self.journal);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 10, top: 14, bottom: 8 }))
+            .show(ui, |ui| {
+                let stale = self.state.latest.is_some() && self.state.is_stale(now);
+                match self.page {
+                    Page::Journal => {
+                        pages::header(ui, Page::Journal.label(), false);
+                        pages::journal::show(ui, &self.state, &mut self.journal);
+                    }
+                    page => {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_max_width(ui.available_width() - 10.0);
+                                pages::header(ui, page.label(), stale && page != Page::Settings);
+                                match page {
+                                    Page::Dashboard => pages::dashboard::show(ui, &self.state),
+                                    Page::Character => pages::character::show(ui, &self.state),
+                                    Page::Vehicle => pages::vehicle::show(ui, &self.state),
+                                    Page::Weapons => pages::weapons::show(ui, &self.state),
+                                    Page::Session => {
+                                        pages::session::show(ui, &mut self.state, &mut self.session, now)
+                                    }
+                                    Page::Actions => {
+                                        let cfg = self.client_config();
+                                        pages::actions::show(ui, &mut self.actions, &self.rt, &cfg)
+                                    }
+                                    Page::Performance => pages::performance::show(ui, &self.state),
+                                    Page::Settings => {
+                                        request = pages::settings::show(
+                                            ui,
+                                            &mut self.config,
+                                            &mut self.state,
+                                            &self.status,
+                                            &mut self.settings,
+                                        )
+                                    }
+                                    Page::Journal => {}
+                                }
+                                ui.add_space(16.0);
+                            });
+                    }
                 }
-                page => {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            pages::header(ui, page.label(), stale && page != Page::Settings);
-                            match page {
-                                Page::Dashboard => pages::dashboard::show(ui, &self.state),
-                                Page::Character => pages::character::show(ui, &self.state),
-                                Page::Vehicle => pages::vehicle::show(ui, &self.state),
-                                Page::Weapons => pages::weapons::show(ui, &self.state),
-                                Page::Session => {
-                                    pages::session::show(ui, &mut self.state, &mut self.session, now)
-                                }
-                                Page::Actions => {
-                                    let cfg = self.client_config();
-                                    pages::actions::show(ui, &mut self.actions, &self.rt, &cfg)
-                                }
-                                Page::Performance => pages::performance::show(ui, &self.state),
-                                Page::Settings => {
-                                    request = pages::settings::show(
-                                        ui,
-                                        &mut self.config,
-                                        &mut self.state,
-                                        &self.status,
-                                        &mut self.settings,
-                                    )
-                                }
-                                Page::Journal => {}
-                            }
-                        });
-                }
-            }
-        });
+            });
 
         match request {
             Some(ConnectionRequest::Connect) => self.connect(),
@@ -366,7 +441,60 @@ impl eframe::App for App {
             None => {}
         }
 
-        ctx.request_repaint_after(Duration::from_millis(100));
+        // Smooth HUD animations (~20 fps) without burning CPU.
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+}
+
+/// Small "LABEL / value" chip for the top bar (laid out right-to-left), painted manually
+/// so it never wraps.
+fn chip(ui: &mut Ui, label: &str, value: &str, color: Color32) {
+    let lg = ui.painter().layout_no_wrap(label.to_uppercase(), theme::font_bold(11.0), theme::MUTED);
+    let vg = ui.painter().layout_no_wrap(value.to_owned(), theme::font_mono(15.0), color);
+    let w = lg.size().x.max(vg.size().x);
+    let h = lg.size().y + vg.size().y;
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let p = ui.painter();
+    p.galley(Pos2::new(r.right() - lg.size().x, r.top()), lg, theme::MUTED);
+    p.galley(Pos2::new(r.right() - vg.size().x, r.top() + h - vg.size().y), vg, color);
+    chip_sep(ui);
+}
+
+fn chip_sep(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 30.0), Sense::hover());
+    ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0, theme::LINE));
+}
+
+/// Hexagonal emblem with a rotating inner arc.
+fn paint_emblem(ui: &Ui, r: Rect) {
+    let p = ui.painter();
+    let c = r.center();
+    let rad = r.width() * 0.48;
+    let hex: Vec<Pos2> = (0..6)
+        .map(|i| {
+            let a = (60.0 * i as f32 - 90.0).to_radians();
+            c + Vec2::new(a.cos(), a.sin()) * rad
+        })
+        .collect();
+    p.add(egui::Shape::convex_polygon(hex.clone(), theme::alpha(theme::PRIMARY, 0.10), Stroke::new(1.5, theme::PRIMARY)));
+    let t = ui.input(|i| i.time) as f32;
+    let arc: Vec<Pos2> = (0..=20)
+        .map(|i| {
+            let a = t * 1.2 + (i as f32 / 20.0) * 4.0;
+            c + Vec2::new(a.cos(), a.sin()) * rad * 0.55
+        })
+        .collect();
+    p.add(egui::Shape::line(arc, Stroke::new(2.0, theme::ACCENT)));
+    p.circle_filled(c, 2.5, theme::TEXT_BRIGHT);
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::BG_DEEP.to_normalized_gamma_f32()
     }
 }
 

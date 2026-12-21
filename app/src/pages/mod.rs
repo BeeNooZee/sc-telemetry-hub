@@ -51,14 +51,12 @@ impl Page {
     }
 }
 
-/// Page header with title + optional staleness warning.
-pub fn header(ui: &mut egui::Ui, title: &str, stale: bool) {
-    ui.horizontal(|ui| {
-        ui.heading(egui::RichText::new(title).strong());
-        if stale {
-            ui.add_space(12.0);
-            crate::widgets::badge(ui, "Données figées (aucune trame depuis > 2 s)", crate::theme::WARN);
-        }
-    });
-    ui.separator();
+/// Page sub-header: staleness warning only (the title lives in the top bar).
+pub fn header(ui: &mut egui::Ui, _title: &str, stale: bool) {
+    if stale {
+        ui.horizontal(|ui| {
+            crate::widgets::badge(ui, "Données figées · aucune trame depuis plus de 2 s", crate::theme::WARN);
+        });
+        ui.add_space(8.0);
+    }
 }

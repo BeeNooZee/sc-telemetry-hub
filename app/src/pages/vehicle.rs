@@ -1,6 +1,6 @@
 //! "Vaisseau": identity, flight instruments, systems, shields, quantum travel, IFCS.
 
-use egui::{Align2, Color32, FontId, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontId, RichText, Sense, Stroke, Ui, Vec2};
 use sc_core::TelemetryState;
 use sc_proto::{Availability, VehicleState};
 
@@ -203,7 +203,7 @@ fn annunciator_card(ui: &mut Ui, v: &VehicleState) {
                     let lit = !flashing || blink_on;
                     let fill = if lit { color } else { theme::OFF };
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
-                    ui.painter().rect(rect, Rounding::same(4.0), fill, Stroke::new(1.0_f32, theme::CARD_STROKE));
+                    ui.painter().rect(rect, 4.0, fill, Stroke::new(1.0_f32, theme::CARD_STROKE), egui::StrokeKind::Inside);
                     let text_c = if fill == theme::OFF { theme::MUTED } else { Color32::BLACK };
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, *code, FontId::monospace(14.0), text_c);
                     resp.on_hover_text(format!("{name} : {desc}"));

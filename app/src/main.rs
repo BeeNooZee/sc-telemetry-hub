@@ -1,11 +1,6 @@
 //! SC Telemetry Hub — tableau de bord compagnon pour Star Citizen (API Telemetry 5.0).
 
-mod app;
-mod data;
-mod fmt;
-mod pages;
-mod theme;
-mod widgets;
+use sc_telemetry_hub::{app, theme};
 
 use tracing_subscriber::EnvFilter;
 
