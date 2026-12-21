@@ -1,0 +1,21 @@
+[package]
+name = "sc-mock"
+description = "Fake Star Citizen telemetry server for development without the game"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "sc-mock"
+path = "src/main.rs"
+
+[dependencies]
+sc-proto.workspace = true
+tonic.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+futures.workspace = true
+clap.workspace = true
+rand.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true

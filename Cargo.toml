@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/sc-proto", "crates/sc-client", "crates/sc-mock", "crates/sc-core", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+sc-proto = { path = "crates/sc-proto" }
+sc-client = { path = "crates/sc-client" }
+sc-core = { path = "crates/sc-core" }
+tonic = "0.12"
+tonic-build = "0.12"
+prost = "0.13"
+prost-types = "0.13"
+protox = "0.7"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+futures = "0.3"
+anyhow = "1"
+thiserror = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+directories = "5"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+eframe = "0.29"
+egui = "0.29"
+egui_plot = "0.29"
+rand = "0.8"

@@ -1,0 +1,22 @@
+[package]
+name = "sc-telemetry-hub"
+description = "Star Citizen companion dashboard using the official 5.0 Telemetry API"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "sc-telemetry-hub"
+path = "src/main.rs"
+
+[dependencies]
+sc-proto.workspace = true
+sc-client.workspace = true
+sc-core.workspace = true
+tokio.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_plot.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "sc-proto"
+description = "Generated types for the official Star Citizen Telemetry gRPC API (sc.game.telemetry.v1)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tonic.workspace = true
+prost.workspace = true
+
+[build-dependencies]
+tonic-build.workspace = true
+protox.workspace = true
