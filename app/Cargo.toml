@@ -23,6 +23,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 chrono.workspace = true
 directories.workspace = true
+# Alert sounds: output only, no decoders.
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 
 [lib]
 name = "sc_telemetry_hub"

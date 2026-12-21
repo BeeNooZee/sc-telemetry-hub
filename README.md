@@ -13,11 +13,14 @@ qui envoie l'état du jeu environ 20 fois par seconde. SC Telemetry Hub s'y conn
 |---|---|
 | ![Tableau de bord](docs/screenshots/01-dashboard.png) | ![Vaisseau](docs/screenshots/03-vehicle.png) |
 | **Personnage** | **Journal** |
-| ![Personnage](docs/screenshots/02-character.png) | ![Journal](docs/screenshots/06-journal.png) |
+| ![Personnage](docs/screenshots/02-character.png) | ![Journal](docs/screenshots/07-journal.png) |
+| **Historique** | |
+| ![Historique](docs/screenshots/06-history.png) | |
 
 ### Mode Corsair Xeneon Edge (2560×720 tactile)
 
 ![HUD Xeneon Edge](docs/screenshots/edge-hud.png)
+![Deck Xeneon Edge](docs/screenshots/edge-deck.png)
 
 Lance avec `--edge` (ou active « Mode écran Xeneon Edge » dans Paramètres), glisse la fenêtre sur l'écran puis **F11** / « Plein écran ».
 Onglets tactiles en haut, page **HUD** qui tient sur un seul écran, **Deck** de grosses touches pour les actions du jeu.
@@ -31,10 +34,26 @@ Onglets tactiles en haut, page **HUD** qui tient sur un seul écran, **Deck** de
 | Vaisseau | Instruments de vol, compas, G-mètre, carburants H₂ et quantique, boost, annonciateurs, boucliers par face, coque, alimentation, IFCS, saut quantique (ETA, distance) |
 | Armes | Preset, armes, contre-mesures, réglages, tourelle, retour de force |
 | Session | aUEC gagnés et aUEC/h, morts, sauts quantiques, distance parcourue, temps à pied/en vol/en EVA, lieux visités, export JSON |
+| Historique | Sessions passées conservées d'un lancement à l'autre : totaux, records, gain par session, détail (véhicules, lieux) |
 | Journal | Événements dérivés (arrivées, juridictions, zone d'armistice, QT, dégâts, gains, CrimeStat, alertes vitales…) avec filtres |
-| Actions | Liste et déclenchement des actions autorisées par le jeu (train d'atterrissage, lumières, ping…) |
+| Actions | Liste et déclenchement des actions autorisées par le jeu (train d'atterrissage, lumières, ping…), favoris épinglés en tête |
 | Performances | FPS, temps de frame, VRAM, ping, perte de paquets, FPS serveur, shard |
-| Paramètres | Endpoint, passphrase, toujours au premier plan, aide à l'activation |
+| Paramètres | Endpoint, passphrase, toujours au premier plan, alertes (affichage, son, volume), aide à l'activation |
+
+### Alertes en jeu
+
+Affichées par-dessus toutes les pages, avec un son généré (désactivable) :
+
+- **critiques** : missile en approche, coque < 25 %, oxygène < 25 %, santé < 30 % ; elles restent jusqu'au retour à la normale ;
+- **attention** : boucliers < 25 %, hydrogène ou carburant quantique < 15 %, température corporelle, radiations, hausse du CrimeStat ; elles se masquent après 8 s.
+
+Toucher une alerte la masque jusqu'à la prochaine fois.
+
+### Historique et favoris
+
+- Une session d'au moins une minute est ajoutée à `history.jsonl` (dossier de données de l'app) à la fermeture, à la réinitialisation, ou quand
+  la télémétrie revient après plus de 30 min. Elle est aussi sauvegardée chaque minute, et récupérée au lancement suivant après un plantage.
+- Deck : bouton **Favoris**, puis toucher les actions à épingler (rien n'est envoyé au jeu), puis **Terminer**. Page Actions : cliquer sur l'étoile.
 
 ## Activer la télémétrie dans le jeu
 
@@ -72,6 +91,7 @@ cargo run -p sc-telemetry-hub --example screenshot -- docs/screenshots 175
 cargo run -p sc-telemetry-hub --example screenshot -- docs/screenshots 175 0 edge   # disposition Xeneon Edge
 ```
 
+Sous Linux, le son demande les en-têtes ALSA (`libasound2-dev`).
 Aucune installation de `protoc` n'est nécessaire : les `.proto` sont compilés en Rust pur avec `protox`.
 
 ## Architecture

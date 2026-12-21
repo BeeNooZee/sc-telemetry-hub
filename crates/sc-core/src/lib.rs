@@ -10,12 +10,16 @@ use std::time::{Duration, Instant};
 use sc_proto::TelemetryStreamResponse;
 use serde::{Deserialize, Serialize};
 
+mod alerts;
+mod archive;
 pub mod fmt;
 mod logger;
 mod state;
 #[cfg(test)]
 mod tests;
 
+pub use alerts::{Alert, AlertKind, AlertMonitor, AlertSeverity};
+pub use archive::{HistoryTotals, SessionArchive};
 pub use logger::SessionLogger;
 pub use state::SessionSummary;
 
@@ -36,6 +40,14 @@ pub struct AppConfig {
     pub always_on_top: bool,
     /// UI layout: standard window or the Corsair Xeneon Edge (2560x720 touch) layout
     pub display_mode: DisplayMode,
+    /// Show live alerts over every page
+    pub alerts_enabled: bool,
+    /// Play a sound when an alert is raised
+    pub alert_sound: bool,
+    /// Alert volume, 0-100
+    pub alert_volume: u32,
+    /// Action ids pinned at the top of the action pages, in the order they were added
+    pub favorite_actions: Vec<String>,
 }
 
 /// UI layout preset.
@@ -59,6 +71,10 @@ impl Default for AppConfig {
             session_log_enabled: true,
             always_on_top: false,
             display_mode: DisplayMode::Standard,
+            alerts_enabled: true,
+            alert_sound: true,
+            alert_volume: 50,
+            favorite_actions: Vec::new(),
         }
     }
 }
@@ -234,6 +250,10 @@ pub struct TelemetryState {
     /// Last known details of the tracked contract. The stream only sends details once per
     /// revision, so this keeps them; cleared when the player stops tracking a contract.
     pub contract: Option<sc_proto::ContractDetails>,
+    /// Distance of the current quantum jump: the longest remaining distance seen since it started.
+    pub qt_distance_m: Option<f64>,
+    /// Conditions that need the player's attention right now.
+    pub alerts: AlertMonitor,
     /// Events added since the last `drain_new_events` call (bounded).
     pending_events: Vec<EventLogEntry>,
     tracker: state::Tracker,

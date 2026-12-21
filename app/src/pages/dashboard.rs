@@ -84,6 +84,11 @@ impl Slot {
         Slot { top: ui.cursor().top(), target: 0.0, natural: 0.0, fixed: false }
     }
 
+    /// A loose slot of the wide layout: touch-size controls, no stretching.
+    pub(crate) fn loose_touch(ui: &Ui) -> Self {
+        Slot { fixed: true, ..Self::loose(ui) }
+    }
+
     /// True in the wide layout, where the slot height is fixed by the screen.
     pub(crate) fn fixed(&self) -> bool {
         self.fixed

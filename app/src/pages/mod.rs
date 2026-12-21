@@ -4,6 +4,7 @@ pub mod actions;
 pub mod character;
 pub mod dashboard;
 pub mod edge_hud;
+pub mod history;
 pub mod journal;
 pub mod performance;
 pub mod session;
@@ -18,6 +19,7 @@ pub enum Page {
     Vehicle,
     Weapons,
     Session,
+    History,
     Journal,
     Actions,
     Performance,
@@ -29,12 +31,13 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Dashboard,
         Page::Character,
         Page::Vehicle,
         Page::Weapons,
         Page::Session,
+        Page::History,
         Page::Journal,
         Page::Actions,
         Page::Performance,
@@ -42,7 +45,7 @@ impl Page {
     ];
 
     /// Tabs of the Xeneon Edge layout.
-    pub const EDGE: [Page; 10] = [
+    pub const EDGE: [Page; 11] = [
         Page::EdgeHud,
         Page::Vehicle,
         Page::Character,
@@ -50,6 +53,7 @@ impl Page {
         Page::Deck,
         Page::Journal,
         Page::Session,
+        Page::History,
         Page::Performance,
         Page::Dashboard,
         Page::Settings,
@@ -63,6 +67,7 @@ impl Page {
             Page::Vehicle => "Vaisseau",
             Page::Weapons => "Armes",
             Page::Session => "Session",
+            Page::History => "Histo",
             Page::Journal => "Journal",
             Page::Actions => "Actions",
             Page::Performance => "Perf",
@@ -79,6 +84,7 @@ impl Page {
             Page::Vehicle => "Vaisseau",
             Page::Weapons => "Armes",
             Page::Session => "Session",
+            Page::History => "Historique",
             Page::Journal => "Journal",
             Page::Actions => "Actions",
             Page::Performance => "Performances",

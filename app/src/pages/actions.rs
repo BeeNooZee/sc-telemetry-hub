@@ -30,6 +30,12 @@ pub struct ActionsUi {
     flash: HashMap<String, (Instant, &'static str, Color32)>,
     /// Deck: actions were requested automatically once.
     deck_autoloaded: bool,
+    /// Pinned action ids, in the order they were added.
+    pub favorites: Vec<String>,
+    /// `favorites` changed: the app saves them.
+    pub favorites_dirty: bool,
+    /// Deck: tapping a key pins it instead of sending the action.
+    edit_favorites: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -48,22 +54,51 @@ impl Default for ActionsUi {
             collapsed: HashSet::new(),
             flash: HashMap::new(),
             deck_autoloaded: false,
+            favorites: Vec::new(),
+            favorites_dirty: false,
+            edit_favorites: false,
             tx,
             rx,
         }
     }
 }
 
+/// Group title of the pinned actions.
+const FAVORITES: &str = "Favoris";
+
 impl ActionsUi {
+    pub fn set_actions(&mut self, mut list: Vec<TriggerableAction>) {
+        list.sort_by(|a, b| (&a.category, &a.action_name).cmp(&(&b.category, &b.action_name)));
+        self.actions = list;
+        self.loading = false;
+        self.error = None;
+    }
+
+    fn is_favorite(&self, name: &str) -> bool {
+        self.favorites.iter().any(|f| f == name)
+    }
+
+    fn toggle_favorite(&mut self, name: &str) {
+        if self.is_favorite(name) {
+            self.favorites.retain(|f| f != name);
+        } else {
+            self.favorites.push(name.to_string());
+        }
+        self.favorites_dirty = true;
+    }
+
+    /// Splits `list` into the pinned actions (in pin order) and the others.
+    fn split_favorites(&self, list: Vec<TriggerableAction>) -> (Vec<TriggerableAction>, Vec<TriggerableAction>) {
+        let rank = |a: &TriggerableAction| self.favorites.iter().position(|f| *f == a.action_name);
+        let (mut fav, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|a| rank(a).is_some());
+        fav.sort_by_key(|a| rank(a));
+        (fav, rest)
+    }
+
     fn poll(&mut self) {
-        for msg in self.rx.try_iter() {
+        while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Msg::Listed(Ok(mut list)) => {
-                    list.sort_by(|a, b| (&a.category, &a.action_name).cmp(&(&b.category, &b.action_name)));
-                    self.actions = list;
-                    self.loading = false;
-                    self.error = None;
-                }
+                Msg::Listed(Ok(list)) => self.set_actions(list),
                 Msg::Listed(Err(e)) => {
                     self.loading = false;
                     self.error = Some(e);
@@ -202,16 +237,24 @@ pub fn show(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: 
 fn action_list(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
     let needle = st.search.trim().to_lowercase();
     let mut groups: BTreeMap<String, Vec<TriggerableAction>> = BTreeMap::new();
-    for a in &st.actions {
-        if needle.is_empty()
+    let (fav, rest) = st.split_favorites(st.actions.clone());
+    let matches = |a: &TriggerableAction| {
+        needle.is_empty()
             || a.action_name.to_lowercase().contains(&needle)
             || a.category.to_lowercase().contains(&needle)
-        {
+    };
+    for a in rest {
+        if matches(&a) {
             let cat = if a.category.is_empty() { "Sans catégorie".to_string() } else { a.category.clone() };
-            groups.entry(cat).or_default().push(a.clone());
+            groups.entry(cat).or_default().push(a);
         }
     }
-    let shown: usize = groups.values().map(Vec::len).sum();
+    let fav: Vec<_> = fav.into_iter().filter(matches).collect();
+    let mut groups: Vec<(String, Vec<TriggerableAction>)> = groups.into_iter().collect();
+    if !fav.is_empty() {
+        groups.insert(0, (FAVORITES.to_string(), fav));
+    }
+    let shown: usize = groups.iter().map(|(_, l)| l.len()).sum();
 
     ui.horizontal(|ui| {
         ui.label(
@@ -227,7 +270,7 @@ fn action_list(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cf
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::hud_button(ui, "Tout replier", theme::MUTED).clicked() {
-                st.collapsed = groups.keys().cloned().collect();
+                st.collapsed = groups.iter().map(|(c, _)| c.clone()).collect();
             }
             if widgets::hud_button(ui, "Tout déplier", theme::PRIMARY).clicked() {
                 st.collapsed.clear();
@@ -379,6 +422,12 @@ fn action_tile(ui: &mut Ui, a: &TriggerableAction, st: &mut ActionsUi) -> Option
             // Name row.
             ui.horizontal(|ui| {
                 widgets::led_dot(ui, if result.is_some() || busy { status_color } else { theme::OFF }, busy);
+                let fav = st.is_favorite(&a.action_name);
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                paint_star(ui.painter(), r.center(), 7.5, fav, if resp.hovered() { theme::TEXT_BRIGHT } else { theme::WARN });
+                if resp.on_hover_text(if fav { "Retirer des favoris" } else { "Ajouter aux favoris" }).clicked() {
+                    st.toggle_favorite(&a.action_name);
+                }
                 ui.add(
                     egui::Label::new(
                         RichText::new(&a.action_name).font(theme::font_mono(14.5)).color(theme::TEXT_BRIGHT),
@@ -1148,6 +1197,29 @@ fn paint_icon(p: &egui::Painter, icon: Icon, c: Pos2, s: f32, col: Color32) {
     }
 }
 
+/// Five-pointed star, filled or outlined.
+fn paint_star(p: &egui::Painter, c: Pos2, r: f32, filled: bool, color: Color32) {
+    let pts: Vec<Pos2> = (0..10)
+        .map(|k| {
+            let a = (k as f32 * 36.0 - 90.0).to_radians();
+            c + Vec2::new(a.cos(), a.sin()) * if k % 2 == 0 { r } else { r * 0.45 }
+        })
+        .collect();
+    if filled {
+        // The star is not convex: fill it as a fan around its center.
+        let mut m = egui::Mesh::default();
+        m.colored_vertex(c, color);
+        for q in &pts {
+            m.colored_vertex(*q, color);
+        }
+        for k in 0..10 {
+            m.add_triangle(0, 1 + k, 1 + (k + 1) % 10);
+        }
+        p.add(Shape::mesh(m));
+    }
+    p.add(Shape::closed_line(pts, Stroke::new(1.3, color)));
+}
+
 /// Grid plan: block origin (relative), columns, rows; plus total height.
 struct DeckPlan {
     blocks: Vec<(Vec2, usize, usize)>,
@@ -1215,6 +1287,9 @@ pub fn show_deck(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, 
     }
 
     let mut do_load = deck_top_bar(ui, st);
+    if st.actions.is_empty() {
+        st.edit_favorites = false;
+    }
     ui.add_space(8.0);
 
     if st.actions.is_empty() {
@@ -1228,7 +1303,7 @@ pub fn show_deck(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, 
 }
 
 /// Title, counters, requirement hint and the (re)load button. Returns true to (re)load.
-fn deck_top_bar(ui: &mut Ui, st: &ActionsUi) -> bool {
+fn deck_top_bar(ui: &mut Ui, st: &mut ActionsUi) -> bool {
     let mut do_load = false;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TOP_BAR_H), Sense::hover());
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -1280,7 +1355,21 @@ fn deck_top_bar(ui: &mut Ui, st: &ActionsUi) -> bool {
         if big_button(ui, label, theme::PRIMARY, !st.loading).clicked() {
             do_load = true;
         }
+        if !st.actions.is_empty() {
+            let (label, c) = if st.edit_favorites { ("Terminer", theme::GOOD) } else { ("Favoris", theme::WARN) };
+            if big_button(ui, label, c, true).clicked() {
+                st.edit_favorites = !st.edit_favorites;
+            }
+        }
         ui.add_space(8.0);
+        if st.edit_favorites {
+            ui.label(
+                RichText::new("TOUCHEZ LES ACTIONS À ÉPINGLER · AUCUNE N'EST ENVOYÉE")
+                    .font(theme::font_bold(15.0))
+                    .color(theme::WARN),
+            );
+            return;
+        }
         widgets::pill(ui, "Game Telemetry Actions = Oui", theme::ACCENT);
         ui.label(RichText::new("REQUIS").font(theme::font_bold(13.0)).color(theme::MUTED).extra_letter_spacing(1.0));
         if st.loading && !st.actions.is_empty() {
@@ -1297,12 +1386,19 @@ fn deck_top_bar(ui: &mut Ui, st: &ActionsUi) -> bool {
 
 /// The key grid. Returns the action to trigger, if a key was tapped.
 fn deck_grid(ui: &mut Ui, st: &mut ActionsUi) -> Option<(String, Option<u32>)> {
+    // While pinning, keys stay in place instead of jumping to the favorites group.
+    let (fav, rest) =
+        if st.edit_favorites { (Vec::new(), st.actions.clone()) } else { st.split_favorites(st.actions.clone()) };
     let mut groups: BTreeMap<String, Vec<TriggerableAction>> = BTreeMap::new();
-    for a in &st.actions {
-        groups.entry(a.category.clone()).or_default().push(a.clone());
+    for a in rest {
+        groups.entry(a.category.clone()).or_default().push(a);
     }
     let mut groups: Vec<(String, Vec<TriggerableAction>)> = groups.into_iter().collect();
     groups.sort_by_key(|(cat, _)| cat_rank(cat));
+    let has_fav = !fav.is_empty();
+    if has_fav {
+        groups.insert(0, (FAVORITES.to_string(), fav));
+    }
     let counts: Vec<usize> = groups.iter().map(|(_, l)| l.len()).collect();
     let area = Vec2::new(ui.available_width() - 4.0, ui.available_height() - 2.0);
     let plan = choose_plan(&counts, area, widgets::is_wide(ui));
@@ -1312,7 +1408,10 @@ fn deck_grid(ui: &mut Ui, st: &mut ActionsUi) -> Option<(String, Option<u32>)> {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(area.x, plan.height), Sense::hover());
         let key = plan.key;
         for (gi, ((cat, list), (origin, cols, rows))) in groups.iter().zip(&plan.blocks).enumerate() {
-            let color = cat_color(gi);
+            let color = match gi {
+                0 if has_fav => theme::WARN,
+                _ => cat_color(gi - usize::from(has_fav)),
+            };
             let o = rect.left_top() + *origin;
             let bw = *cols as f32 * (key.x + DECK_GAP) - DECK_GAP;
             deck_group_header(ui, Rect::from_min_size(o, Vec2::new(bw, HEAD_H - 8.0)), cat, list.len(), color);
@@ -1389,7 +1488,12 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
     let mut fire = None;
     let in_chip = |pos: Option<Pos2>| chip.zip(pos).is_some_and(|(r, p)| r.contains(p));
     let mut cycle = chip_resp.as_ref().is_some_and(|r| r.clicked());
-    if resp.clicked() {
+    if st.edit_favorites {
+        if resp.clicked() || cycle {
+            st.toggle_favorite(name);
+        }
+        cycle = false;
+    } else if resp.clicked() {
         if in_chip(resp.interact_pointer_pos()) {
             cycle = true;
         } else if !busy {
@@ -1474,6 +1578,11 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
     let led_col = if busy { alpha(theme::WARN, 0.4 + 0.6 * pulse) } else { flash.map(|(_, _, c)| c).unwrap_or(theme::OFF) };
     p.circle_filled(led_c, 7.0, alpha(led_col, 0.2));
     p.circle_filled(led_c, 4.0, led_col);
+
+    let fav = st.is_favorite(name);
+    if fav || st.edit_favorites {
+        paint_star(p, led_c + Vec2::new(20.0, 0.0), 8.0, fav, theme::WARN);
+    }
 
     // Icon + label + footer.
     let (icon, label) = key_meta(name, &a.category);
@@ -1768,4 +1877,77 @@ fn deck_empty(ui: &mut Ui, st: &ActionsUi) -> bool {
         egui::ScrollArea::vertical().id_salt("deck_empty_scroll").auto_shrink([false, false]).show(ui, body);
     }
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    type State = (ActionsUi, Vec<String>);
+
+    fn deck() -> Harness<'static, State> {
+        let mut st = ActionsUi::default();
+        st.set_actions(sc_mock::actions::triggerable_actions());
+        Harness::builder()
+            .with_size(Vec2::new(2560.0, 600.0))
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, (st, fired): &mut State| {
+                    if let Some((name, _)) = deck_grid(ui, st) {
+                        fired.push(name);
+                    }
+                },
+                (st, Vec::new()),
+            )
+    }
+
+    /// Taps the first key of the grid.
+    fn tap(h: &mut Harness<'static, State>) {
+        let pos = Pos2::new(90.0, HEAD_H + 90.0);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerMoved(pos));
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.step();
+        }
+    }
+
+    #[test]
+    fn pinning_never_sends_an_action() {
+        let mut h = deck();
+        h.step();
+        h.state_mut().0.edit_favorites = true;
+        h.step();
+        tap(&mut h);
+        assert!(h.state().1.is_empty());
+        assert_eq!(h.state().0.favorites.len(), 1);
+        assert!(h.state().0.favorites_dirty);
+        tap(&mut h);
+        assert!(h.state().1.is_empty());
+        assert!(h.state().0.favorites.is_empty());
+        // Back to normal: the same tap sends the action.
+        h.state_mut().0.edit_favorites = false;
+        h.step();
+        tap(&mut h);
+        assert_eq!(h.state().1.len(), 1);
+    }
+
+    #[test]
+    fn favorites_come_first_in_pin_order_and_only_once() {
+        let mut st = ActionsUi::default();
+        let list = sc_mock::actions::triggerable_actions();
+        let (a, b) = (list[5].action_name.clone(), list[2].action_name.clone());
+        st.toggle_favorite(&a);
+        st.toggle_favorite("no_longer_in_the_game");
+        st.toggle_favorite(&b);
+        let n = list.len();
+        let (fav, rest) = st.split_favorites(list);
+        assert_eq!(fav.iter().map(|x| x.action_name.as_str()).collect::<Vec<_>>(), [a.as_str(), b.as_str()]);
+        assert_eq!(rest.len(), n - 2);
+    }
 }

@@ -1,0 +1,289 @@
+//! "Historique": past sessions kept from one run to the next, with totals and records.
+
+use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
+use sc_core::{HistoryTotals, SessionSummary};
+
+use super::dashboard::{wide_fit_height, wide_row, Slot};
+use super::session::{signed_short, stat_tile, Glyph};
+use crate::theme::{self, alpha};
+use crate::{fmt, widgets};
+
+const GAP: f32 = 12.0;
+const CHART_SESSIONS: usize = 24;
+const ROW_H: f32 = 40.0;
+
+#[derive(Default)]
+pub struct HistoryUi {
+    /// Oldest first.
+    sessions: Vec<SessionSummary>,
+    totals: HistoryTotals,
+    error: Option<String>,
+    /// Made-up sessions (demo mode).
+    sample: bool,
+    /// Row opened to show places and vehicles.
+    open: Option<usize>,
+}
+
+impl HistoryUi {
+    pub fn set(&mut self, sessions: Vec<SessionSummary>) {
+        self.totals = HistoryTotals::of(&sessions);
+        self.sessions = sessions;
+        self.open = None;
+        self.error = None;
+    }
+
+    pub fn set_error(&mut self, e: String) {
+        self.error = Some(e);
+    }
+
+    /// Made-up history for the demo mode; never written to disk.
+    pub fn sample() -> Self {
+        let ships = ["Gladius", "Cutlass Black", "Prospector", "Constellation Andromeda"];
+        let places = ["Lorville", "Area18", "New Babbage", "Everus Harbor", "Grim HEX"];
+        let now = chrono::Local::now();
+        let sessions = (0..16_i64)
+            .map(|i| {
+                let k = (i * 37 + 11) % 23;
+                let duration_s = 2400.0 + 620.0 * k as f64;
+                let uec_delta = (k - 5) * 9_350 + i * 1_210;
+                SessionSummary {
+                    started_at: Some(now - chrono::Duration::hours((16 - i) * 41 + k)),
+                    duration_s,
+                    uec_delta,
+                    uec_per_hour: uec_delta as f64 / (duration_s / 3600.0),
+                    deaths: (k % 4) as u32,
+                    quantum_jumps: (k / 2 + 1) as u32,
+                    distance_flown_m: 85_000.0 * (k + 2) as f64,
+                    max_speed: 640.0 + 24.0 * k as f32,
+                    max_g: 4.0 + 0.3 * k as f32,
+                    contracts_completed: (k / 3) as u32,
+                    locations_visited: (0..=k % 4).map(|j| places[((i + j) % 5) as usize].to_string()).collect(),
+                    vehicles_used: (0..=k % 2).map(|j| ships[((i + j) % 4) as usize].to_string()).collect(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let mut h = Self { sample: true, ..Default::default() };
+        h.set(sessions);
+        h
+    }
+}
+
+pub fn show(ui: &mut Ui, st: &mut HistoryUi) {
+    if widgets::is_wide(ui) {
+        let h = wide_fit_height(ui);
+        wide_row(ui, &[1.0, 1.35], h, |ui, i, slot| match i {
+            0 => {
+                totals_panel(ui, st, &mut Slot::loose(ui));
+                ui.add_space(GAP);
+                chart_panel(ui, st, Some(slot));
+            }
+            _ => list_panel(ui, st, Some(slot)),
+        });
+        return;
+    }
+    totals_panel(ui, st, &mut Slot::loose(ui));
+    ui.add_space(GAP);
+    chart_panel(ui, st, None);
+    ui.add_space(GAP);
+    list_panel(ui, st, None);
+}
+
+fn totals_panel(ui: &mut Ui, st: &HistoryUi, slot: &mut Slot) {
+    widgets::panel(ui, "Carrière", "HIS-01", |ui| {
+        let t = &st.totals;
+        if st.sample {
+            widgets::badge(ui, "Données de démonstration", theme::VIOLET);
+            ui.add_space(4.0);
+        }
+        let uec_color = if t.uec_delta < 0 { theme::BAD } else { theme::GOOD };
+        let tiles = [
+            (Glyph::Clock, "Temps de jeu", fmt::fmt_secs(t.duration_s), format!("{} sessions", t.sessions), theme::PRIMARY),
+            (Glyph::Coin, "Gain total", fmt::fmt_uec_signed(t.uec_delta), String::new(), uec_color),
+            (Glyph::Path, "Distance", fmt::fmt_distance(t.distance_flown_m), String::new(), theme::SHIELD),
+            (Glyph::Quantum, "Sauts", t.quantum_jumps.to_string(), String::new(), theme::VIOLET),
+            (Glyph::Contract, "Contrats", t.contracts_completed.to_string(), String::new(), theme::ACCENT),
+            (Glyph::Cross, "Morts", t.deaths.to_string(), String::new(), if t.deaths > 0 { theme::BAD } else { theme::MUTED }),
+            (Glyph::Rate, "Meilleur gain", fmt::fmt_uec_signed(t.best_uec), "record".into(), theme::GOOD),
+            (Glyph::Clock, "Plus longue", fmt::fmt_secs(t.longest_s), "record".into(), theme::PRIMARY),
+            (Glyph::Speed, "Vitesse max", fmt::fmt_speed(t.max_speed), "record".into(), theme::ACCENT),
+            (Glyph::GForce, "G max", format!("{:.1} g", t.max_g), "record".into(), theme::WARN),
+        ];
+        let gap = 8.0;
+        let w = ui.available_width();
+        let cols = ((w + gap) / (175.0 + gap)).floor().clamp(1.0, 5.0) as usize;
+        let tw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+        for row in tiles.chunks(cols) {
+            ui.horizontal(|ui| {
+                for (g, cap, val, sub, c) in row {
+                    stat_tile(ui, tw, *g, cap, val, sub, *c);
+                }
+            });
+        }
+        slot.fill(ui);
+    });
+}
+
+fn chart_panel(ui: &mut Ui, st: &HistoryUi, slot: Option<&mut Slot>) {
+    widgets::panel(ui, "Gain par session", "HIS-02", |ui| {
+        let draw = |ui: &mut Ui, h: f32| {
+            let last = &st.sessions[st.sessions.len().saturating_sub(CHART_SESSIONS)..];
+            if last.is_empty() {
+                widgets::placeholder(ui, "Le graphique apparaîtra après la première session.");
+                return;
+            }
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+            bars(ui, rect, last);
+        };
+        match slot {
+            Some(s) => s.fill_with(ui, 120.0, draw),
+            None => draw(ui, 170.0),
+        }
+    });
+}
+
+fn bars(ui: &Ui, rect: Rect, sessions: &[SessionSummary]) {
+    let p = ui.painter();
+    let hi = sessions.iter().map(|s| s.uec_delta).max().unwrap_or(0).max(0) as f32;
+    let lo = sessions.iter().map(|s| s.uec_delta).min().unwrap_or(0).min(0) as f32;
+    let span = (hi - lo).max(1.0);
+    let plot = Rect::from_min_max(rect.min + Vec2::new(78.0, 10.0), rect.max - Vec2::new(6.0, 24.0));
+    let y = |v: f32| plot.bottom() - (v - lo) / span * plot.height();
+    let mut levels = vec![0.0];
+    levels.extend([hi, lo].into_iter().filter(|v| (y(*v) - y(0.0)).abs() > 16.0));
+    for v in levels {
+        let c = if v == 0.0 { theme::LINE_BRIGHT } else { theme::LINE };
+        p.line_segment([Pos2::new(plot.left(), y(v)), Pos2::new(plot.right(), y(v))], Stroke::new(1.0, c));
+        let txt = if v == 0.0 { "0".to_string() } else { signed_short(v as i64) };
+        p.text(Pos2::new(plot.left() - 8.0, y(v)), Align2::RIGHT_CENTER, txt, theme::font_mono(12.0), theme::MUTED);
+    }
+    let step = plot.width() / sessions.len() as f32;
+    let bw = (step * 0.62).min(46.0);
+    let label_every = (56.0 / step).ceil().max(1.0) as usize;
+    let mouse = ui.input(|i| i.pointer.hover_pos()).filter(|m| rect.contains(*m));
+    for (i, s) in sessions.iter().enumerate() {
+        let x = plot.left() + (i as f32 + 0.5) * step;
+        let v = s.uec_delta as f32;
+        let c = if v < 0.0 { theme::BAD } else { theme::GOOD };
+        let hot = mouse.is_some_and(|m| (m.x - x).abs() < step / 2.0);
+        let mut bar = Rect::from_two_pos(Pos2::new(x - bw / 2.0, y(0.0)), Pos2::new(x + bw / 2.0, y(v)));
+        if bar.height() < 2.0 {
+            bar = Rect::from_center_size(bar.center(), Vec2::new(bw, 2.0));
+        }
+        p.rect_filled(bar, 0.0, alpha(c, if hot { 0.75 } else { 0.45 }));
+        p.line_segment([Pos2::new(bar.left(), y(v)), Pos2::new(bar.right(), y(v))], Stroke::new(2.0, c));
+        if i % label_every == 0 {
+            if let Some(d) = s.started_at {
+                let at = Pos2::new(x, rect.bottom() - 10.0);
+                p.text(at, Align2::CENTER_CENTER, d.format("%d/%m").to_string(), theme::font_mono(12.0), theme::MUTED);
+            }
+        }
+        if hot {
+            let above = Pos2::new(x.clamp(plot.left() + 50.0, plot.right() - 50.0), (y(v.max(0.0)) - 4.0).max(rect.top() + 14.0));
+            p.text(above, Align2::CENTER_BOTTOM, signed_short(s.uec_delta), theme::font_mono(14.0), theme::TEXT_BRIGHT);
+        }
+    }
+}
+
+/// Column titles and their right edge, as a fraction of the row width.
+const COLS: [(&str, f32); 8] = [
+    ("Date", 0.0),
+    ("Durée", 0.32),
+    ("Gain", 0.49),
+    ("UEC / h", 0.62),
+    ("Distance", 0.76),
+    ("Sauts", 0.84),
+    ("Contrats", 0.93),
+    ("Morts", 1.0),
+];
+
+fn list_panel(ui: &mut Ui, st: &mut HistoryUi, slot: Option<&mut Slot>) {
+    widgets::panel(ui, "Sessions passées", "HIS-03", |ui| {
+        if let Some(e) = &st.error {
+            ui.label(RichText::new(format!("Historique : {e}")).color(theme::BAD));
+        }
+        if st.sessions.is_empty() {
+            widgets::placeholder(ui, "Aucune session enregistrée. Une session d'au moins une minute est ajoutée ici à la fermeture.");
+            if let Some(s) = slot {
+                s.fill(ui);
+            }
+            return;
+        }
+        let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+        let cells = COLS.map(|(t, _)| (t.to_uppercase(), theme::MUTED));
+        paint_cells(ui, head, &cells, theme::font_bold(12.0));
+        match slot {
+            Some(s) => s.fill_with(ui, 200.0, |ui, h| {
+                egui::ScrollArea::vertical()
+                    .id_salt("history_rows")
+                    .max_height(h)
+                    .min_scrolled_height(h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| rows(ui, st));
+            }),
+            None => rows(ui, st),
+        }
+    });
+}
+
+fn paint_cells(ui: &Ui, rect: Rect, cells: &[(String, Color32)], font: egui::FontId) {
+    let inner = rect.shrink2(Vec2::new(14.0, 0.0));
+    for ((txt, c), (_, x)) in cells.iter().zip(COLS) {
+        let (pos, align) = if x == 0.0 {
+            (inner.left_center(), Align2::LEFT_CENTER)
+        } else {
+            (Pos2::new(inner.left() + x * inner.width(), inner.center().y), Align2::RIGHT_CENTER)
+        };
+        ui.painter().text(pos, align, txt, font.clone(), *c);
+    }
+}
+
+fn rows(ui: &mut Ui, st: &mut HistoryUi) {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for (i, s) in st.sessions.iter().enumerate().rev() {
+        let open = st.open == Some(i);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let gain = match s.uec_delta {
+            d if d < 0 => theme::BAD,
+            0 => theme::MUTED,
+            _ => theme::GOOD,
+        };
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            let a = if open { 0.16 } else if resp.hovered() { 0.10 } else { 0.05 };
+            theme::horizontal_gradient(p, rect, alpha(theme::PRIMARY, a), alpha(theme::PRIMARY, a * 0.3));
+            p.add(Shape::line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(3.0, gain)));
+            let date = s.started_at.map(|d| d.format("%d/%m/%y %H:%M").to_string()).unwrap_or_else(|| "—".into());
+            let count = |n: u32, c: Color32| (n.to_string(), if n == 0 { theme::MUTED } else { c });
+            let cells = [
+                (date, theme::TEXT_BRIGHT),
+                (fmt::fmt_secs(s.duration_s), theme::TEXT),
+                (signed_short(s.uec_delta), gain),
+                (signed_short(s.uec_per_hour as i64), theme::TEXT),
+                (fmt::fmt_distance(s.distance_flown_m), theme::TEXT),
+                count(s.quantum_jumps, theme::VIOLET),
+                count(s.contracts_completed, theme::ACCENT),
+                count(s.deaths, theme::BAD),
+            ];
+            paint_cells(ui, rect, &cells, theme::font_mono(13.5));
+        }
+        if resp.clicked() {
+            st.open = if open { None } else { Some(i) };
+        }
+        if open {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 4)).show(ui, |ui| {
+                for (cap, list) in [("VÉHICULES", &s.vehicles_used), ("LIEUX", &s.locations_visited)] {
+                    let txt = if list.is_empty() { "—".to_string() } else { list.join(" · ") };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(cap).font(theme::font_bold(12.5)).color(theme::MUTED));
+                        ui.label(RichText::new(txt).font(theme::font_body(15.0)).color(theme::TEXT));
+                    });
+                }
+            });
+        }
+    }
+}

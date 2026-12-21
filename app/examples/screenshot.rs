@@ -21,6 +21,9 @@ fn main() {
     let ctx = egui::Context::default();
     let mut app = App::with_context(ctx, rt, false, false);
     app.set_status_for_display(sc_client::ConnectionStatus::Connected);
+    let actions = sc_mock::actions::triggerable_actions();
+    let favorites: Vec<String> = actions.iter().step_by(7).map(|a| a.action_name.clone()).collect();
+    app.set_actions_for_display(actions, &favorites.iter().map(String::as_str).collect::<Vec<_>>());
     if edge {
         app.set_display_mode(sc_core::DisplayMode::XeneonEdge);
     }

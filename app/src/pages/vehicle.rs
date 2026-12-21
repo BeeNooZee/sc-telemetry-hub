@@ -48,7 +48,7 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
 
     widgets::responsive_columns(ui, 2, 360.0, |ui, i| match i {
         0 => power_card(ui, v),
-        _ => quantum_card(ui, v, None),
+        _ => quantum_card(ui, v, s.qt_distance_m, None),
     });
 
     ifcs_card(ui, v, None);
@@ -87,7 +87,7 @@ fn show_wide(ui: &mut Ui, s: &TelemetryState) {
         3 => {
             power_card(ui, v);
             ui.add_space(GAP);
-            quantum_card(ui, v, Some(bottom));
+            quantum_card(ui, v, s.qt_distance_m, Some(bottom));
         }
         4 => ifcs_card(ui, v, Some(bottom)),
         _ => {
@@ -1104,7 +1104,7 @@ fn power_card(ui: &mut Ui, v: &VehicleState) {
     });
 }
 
-fn quantum_card(ui: &mut Ui, v: &VehicleState, bottom: Option<f32>) {
+fn quantum_card(ui: &mut Ui, v: &VehicleState, trip_m: Option<f64>, bottom: Option<f32>) {
     widgets::panel_tinted(ui, "Voyage quantique", "QDR-06", theme::VIOLET, |ui| {
         fill_to(ui, bottom);
         let Some(q) = &v.quantum_travel else {
@@ -1143,24 +1143,12 @@ fn quantum_card(ui: &mut Ui, v: &VehicleState, bottom: Option<f32>) {
             readout_cell(ui, w, "Arrivée estimée", &eta, "", col, None);
             readout_cell(ui, w, "Distance restante", &dv, du, col, None);
         });
-        // Travel progress (relative to the largest distance seen for this trip).
-        let id = egui::Id::unique("veh_qt_trip_max");
-        let progress = match q.remaining_distance_m {
-            Some(rem) if rem.is_finite() => {
-                let max = ui.data_mut(|d| {
-                    let m = d.get_temp_mut_or_default::<f64>(id);
-                    if rem > *m {
-                        *m = rem;
-                    }
-                    *m
-                });
-                if max > 0.0 { Some((1.0 - rem / max) as f32) } else { None }
-            }
-            _ => {
-                ui.data_mut(|d| d.insert_temp::<f64>(id, 0.0));
-                None
-            }
-        };
+        // Travel progress (relative to the distance at the start of the jump).
+        let progress = q
+            .remaining_distance_m
+            .zip(trip_m)
+            .filter(|(rem, max)| rem.is_finite() && *max > 0.0)
+            .map(|(rem, max)| (1.0 - rem / max) as f32);
         ui.add_space(4.0);
         progress_line(ui, progress, t);
         ui.add_space(2.0);

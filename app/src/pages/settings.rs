@@ -14,6 +14,8 @@ use crate::{fmt, widgets};
 pub struct SettingsUi {
     show_passphrase: bool,
     message: Option<(String, bool)>,
+    /// The app plays a test sound.
+    pub test_sound: bool,
 }
 
 const USER_CFG: &[(&str, &str)] = &[
@@ -37,7 +39,11 @@ pub fn show(
         // Xeneon Edge (2560x720): three full-height columns, touch-sized controls.
         let h = wide_fit_height(ui);
         wide_row(ui, &[1.0, 1.0, 1.9], h, |ui, col, slot| match col {
-            0 => connection_panel(ui, cfg, status, st, &mut request, slot),
+            0 => {
+                connection_panel(ui, cfg, status, st, &mut request, &mut Slot::loose_touch(ui));
+                ui.add_space(12.0);
+                alerts_panel(ui, cfg, &mut st.test_sound, slot);
+            }
             1 => preferences_panel(ui, cfg, state, slot),
             _ => {
                 help_panel(ui, &mut Slot::loose(ui));
@@ -53,6 +59,8 @@ pub fn show(
             connection_panel(ui, cfg, status, st, &mut request, &mut Slot::loose(ui));
             ui.add_space(12.0);
             preferences_panel(ui, cfg, state, &mut Slot::loose(ui));
+            ui.add_space(12.0);
+            alerts_panel(ui, cfg, &mut st.test_sound, &mut Slot::loose(ui));
         } else {
             help_panel(ui, &mut Slot::loose(ui));
             ui.add_space(12.0);
@@ -259,7 +267,12 @@ fn hud_field(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> Response) -> Response {
 
 // ============================================================ preferences
 
-fn preferences_panel(ui: &mut Ui, cfg: &mut AppConfig, state: &mut TelemetryState, slot: &mut Slot) {
+fn preferences_panel(
+    ui: &mut Ui,
+    cfg: &mut AppConfig,
+    state: &mut TelemetryState,
+    slot: &mut Slot,
+) {
     let touch = slot.fixed();
     widgets::panel(ui, "Préférences", "CFG-02", |ui| {
         pref_row(ui, touch, &mut cfg.auto_connect, "Connexion automatique", "Se connecter automatiquement au démarrage.");
@@ -298,7 +311,7 @@ fn preferences_panel(ui: &mut Ui, cfg: &mut AppConfig, state: &mut TelemetryStat
                 );
             });
         });
-        if history_slider(ui, &mut cfg.history_seconds, 30, 3600).changed() {
+        if step_slider(ui, &mut cfg.history_seconds, 30, 3600, HISTORY_TICKS).changed() {
             state.history_seconds = cfg.history_seconds as f64;
         }
         ui.add_space(8.0);
@@ -308,6 +321,38 @@ fn preferences_panel(ui: &mut Ui, cfg: &mut AppConfig, state: &mut TelemetryStat
             ui.label(RichText::new("ENREGISTRER").font(theme::font_bold(13.0)).color(theme::ACCENT));
             ui.label(RichText::new("pour conserver vos réglages.").font(theme::font_body(14.0)).color(theme::MUTED));
         });
+        slot.fill(ui);
+    });
+}
+
+fn alerts_panel(ui: &mut Ui, cfg: &mut AppConfig, test_sound: &mut bool, slot: &mut Slot) {
+    let touch = slot.fixed();
+    widgets::panel(ui, "Alertes", "CFG-03", |ui| {
+        pref_row(
+            ui,
+            touch,
+            &mut cfg.alerts_enabled,
+            "Alertes en jeu",
+            "Missile, coque, oxygène, boucliers… affichés par-dessus toutes les pages.",
+        );
+        if cfg.alerts_enabled {
+            pref_row(ui, touch, &mut cfg.alert_sound, "Son des alertes", "Signal sonore à chaque nouvelle alerte.");
+        }
+        ui.add_space(2.0);
+        if cfg.alerts_enabled && cfg.alert_sound {
+            ui.horizontal(|ui| {
+                field_label(ui, "Volume des alertes");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::hud_button(ui, "Tester", theme::PRIMARY).clicked() {
+                        *test_sound = true;
+                    }
+                    ui.label(
+                        RichText::new(format!("{} %", cfg.alert_volume)).font(theme::font_mono(17.0)).color(theme::PRIMARY),
+                    );
+                });
+            });
+            step_slider(ui, &mut cfg.alert_volume, 0, 100, &[]);
+        }
         slot.fill(ui);
     });
 }
@@ -367,9 +412,12 @@ fn fmt_history(s: u32) -> String {
     }
 }
 
-/// Segmented drag slider (10 s steps) with tick labels.
-fn history_slider(ui: &mut Ui, value: &mut u32, min: u32, max: u32) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click_and_drag());
+const HISTORY_TICKS: &[(u32, &str)] =
+    &[(30, "30 s"), (900, "15 min"), (1800, "30 min"), (2700, "45 min"), (3600, "60 min")];
+
+/// Segmented drag slider (steps of 10) with tick labels.
+fn step_slider(ui: &mut Ui, value: &mut u32, min: u32, max: u32, ticks: &[(u32, &str)]) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), if ticks.is_empty() { 22.0 } else { 36.0 }), Sense::click_and_drag());
     let track = Rect::from_min_max(rect.left_top() + Vec2::new(8.0, 4.0), Pos2::new(rect.right() - 8.0, rect.top() + 18.0));
     if let Some(pos) = resp.interact_pointer_pos() {
         let r = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
@@ -380,7 +428,7 @@ fn history_slider(ui: &mut Ui, value: &mut u32, min: u32, max: u32) -> Response 
             resp.mark_changed();
         }
     }
-    let ratio = (*value - min) as f32 / (max - min) as f32;
+    let ratio = value.saturating_sub(min).min(max - min) as f32 / (max - min) as f32;
     let p = ui.painter();
     let color = theme::PRIMARY;
     let n = 40;
@@ -408,7 +456,7 @@ fn history_slider(ui: &mut Ui, value: &mut u32, min: u32, max: u32) -> Response 
     p.rect_filled(k.expand(3.0), 0.0, alpha(color, if hovered { 0.3 } else { 0.15 }));
     p.add(Shape::convex_polygon(widgets::chamfer(k, 3.0), theme::TEXT_BRIGHT, Stroke::new(1.0, color)));
     // Ticks.
-    for (v, lbl) in [(30u32, "30 s"), (900, "15 min"), (1800, "30 min"), (2700, "45 min"), (3600, "60 min")] {
+    for &(v, lbl) in ticks {
         let x = track.left() + (v - min) as f32 / (max - min) as f32 * track.width();
         p.line_segment([Pos2::new(x, track.bottom() + 1.0), Pos2::new(x, track.bottom() + 5.0)], Stroke::new(1.0, theme::LINE_BRIGHT));
         let align = if v == min {

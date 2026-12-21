@@ -9,10 +9,15 @@ use sc_client::{ClientConfig, ClientEvent, ConnectionStatus, TelemetryHandle};
 use sc_core::{AppConfig, DisplayMode, EventKind, TelemetryState};
 
 use crate::pages::{self, Page};
-use crate::{data, fmt, theme, widgets};
+use crate::{alert_overlay, audio, data, fmt, theme, widgets};
 
 /// Max events drained per UI frame (keeps the UI responsive after a stall).
 const MAX_EVENTS_PER_FRAME: usize = 2_000;
+
+/// The running session is saved this often, in case the app does not exit cleanly.
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(60);
+/// Telemetry coming back after a longer silence starts a new session.
+const NEW_SESSION_GAP: Duration = Duration::from_secs(30 * 60);
 
 /// Requests the settings page can make to the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,10 +81,17 @@ pub struct App {
     demo_endpoint: Option<String>,
     /// JSONL session log (data_dir/sessions/<date>.jsonl); disabled in demo mode.
     logger: Option<sc_core::SessionLogger>,
+    /// Past sessions; None in demo mode and for the offline renderer.
+    archive: Option<sc_core::SessionArchive>,
+    last_checkpoint: Instant,
+    audio: audio::AlertAudio,
+    /// Offline renderer: frames are fed directly, nothing is read or written on disk.
+    offline: bool,
     applied_on_top: Option<bool>,
     journal: pages::journal::JournalUi,
     actions: pages::actions::ActionsUi,
     session: pages::session::SessionUi,
+    history: pages::history::HistoryUi,
     settings: pages::settings::SettingsUi,
 }
 
@@ -107,16 +119,96 @@ impl App {
             demo,
             logger: if demo { None } else { sc_core::SessionLogger::new_default() },
             demo_endpoint,
+            archive: if demo || !connect { None } else { sc_core::SessionArchive::new_default() },
+            last_checkpoint: Instant::now(),
+            audio: Default::default(),
+            offline: !connect,
             applied_on_top: None,
             journal: Default::default(),
             actions: Default::default(),
             session: Default::default(),
+            history: pages::history::HistoryUi::default(),
             settings: Default::default(),
         };
+        app.actions.favorites = app.config.favorite_actions.clone();
+        match &app.archive {
+            Some(a) => {
+                if let Err(e) = a.recover() {
+                    tracing::warn!("session recovery: {e:#}");
+                }
+                app.reload_history();
+            }
+            None => app.history = pages::history::HistoryUi::sample(),
+        }
         if connect && (app.config.auto_connect || app.demo_endpoint.is_some()) {
             app.connect();
         }
         app
+    }
+
+    fn reload_history(&mut self) {
+        let Some(a) = &self.archive else { return };
+        match a.load() {
+            Ok(s) => self.history.set(s),
+            Err(e) => self.history.set_error(format!("{e:#}")),
+        }
+    }
+
+    /// Summary of the running session, up to its last frame.
+    fn session_summary(&self) -> sc_core::SessionSummary {
+        self.state.session.summary(self.state.last_frame_at.unwrap_or_else(Instant::now))
+    }
+
+    /// Adds the running session to the history.
+    fn archive_session(&mut self) {
+        let Some(a) = &self.archive else { return };
+        match a.append(&self.session_summary()) {
+            Ok(true) => self.reload_history(),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!("session history: {e:#}");
+                self.history.set_error(format!("{e:#}"));
+            }
+        }
+    }
+
+    fn restart_session(&mut self) {
+        self.archive_session();
+        self.state.reset_session();
+    }
+
+    fn checkpoint_session(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.last_checkpoint) < CHECKPOINT_EVERY {
+            return;
+        }
+        self.last_checkpoint = now;
+        if let Some(a) = &self.archive {
+            if let Err(e) = a.checkpoint(&self.session_summary()) {
+                tracing::warn!("session checkpoint: {e:#}");
+            }
+        }
+    }
+
+    /// Saves the pinned actions at once, without the unsaved edits of the settings page.
+    fn save_favorites(&mut self) {
+        if self.demo || self.offline {
+            return;
+        }
+        self.config.favorite_actions = self.actions.favorites.clone();
+        let mut saved = AppConfig::load();
+        saved.favorite_actions = self.config.favorite_actions.clone();
+        if let Err(e) = saved.save() {
+            tracing::warn!("favorites: {e:#}");
+        }
+    }
+
+    fn sound_alerts(&mut self) {
+        let raised = self.state.alerts.drain_raised();
+        if self.config.alerts_enabled && self.config.alert_sound {
+            if let Some(kind) = raised.into_iter().min() {
+                self.audio.play(kind, self.config.alert_volume);
+            }
+        }
     }
 
     pub fn client_config(&self) -> ClientConfig {
@@ -178,9 +270,15 @@ impl App {
             self.set_status(s);
         }
         let now = Instant::now();
+        let silence = self.state.last_frame_at.map(|t| now.saturating_duration_since(t));
+        if !frames.is_empty() && silence.is_some_and(|d| d > NEW_SESSION_GAP) {
+            self.restart_session();
+        }
         for f in frames {
             self.state.ingest(*f, now);
         }
+        self.sound_alerts();
+        self.checkpoint_session(now);
         // Always drain so the pending buffer stays small; persist only if enabled.
         let new_events = self.state.drain_new_events();
         if self.config.session_log_enabled && !new_events.is_empty() {
@@ -215,6 +313,12 @@ impl App {
     /// Forces the displayed connection status (screenshots).
     pub fn set_status_for_display(&mut self, status: ConnectionStatus) {
         self.status = status;
+    }
+
+    /// Fills the action pages without a server (screenshots).
+    pub fn set_actions_for_display(&mut self, actions: Vec<sc_proto::TriggerableAction>, favorites: &[&str]) {
+        self.actions.set_actions(actions);
+        self.actions.favorites = favorites.iter().map(|f| f.to_string()).collect();
     }
 
     fn top_bar(&self, ui: &mut Ui, now: Instant) {
@@ -567,6 +671,7 @@ impl App {
                                     Page::Session => {
                                         pages::session::show(ui, &mut self.state, &mut self.session, now)
                                     }
+                                    Page::History => pages::history::show(ui, &mut self.history),
                                     Page::Actions => {
                                         let cfg = self.client_config();
                                         pages::actions::show(ui, &mut self.actions, &self.rt, &cfg)
@@ -588,6 +693,20 @@ impl App {
                     }
                 }
             });
+
+        if std::mem::take(&mut self.session.reset_requested) {
+            self.restart_session();
+        }
+        if std::mem::take(&mut self.actions.favorites_dirty) {
+            self.save_favorites();
+        }
+        if std::mem::take(&mut self.settings.test_sound) {
+            self.audio.play(sc_core::AlertKind::HullCritical, self.config.alert_volume);
+        }
+        let live = self.offline || (self.status == ConnectionStatus::Connected && !self.state.is_stale(now));
+        if self.config.alerts_enabled && live {
+            alert_overlay::show(&ctx, &mut self.state.alerts, 74.0, edge, now);
+        }
 
         match request {
             Some(ConnectionRequest::Connect) => self.connect(),
@@ -654,6 +773,7 @@ impl eframe::App for App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.archive_session();
         if let Some(h) = self.handle.take() {
             h.shutdown();
         }

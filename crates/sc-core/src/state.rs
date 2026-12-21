@@ -114,7 +114,8 @@ impl Tracker {
 }
 
 /// Serializable summary of [`SessionStats`] (durations in seconds).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SessionSummary {
     pub started_at: Option<chrono::DateTime<chrono::Local>>,
     pub duration_s: f64,
@@ -381,6 +382,8 @@ impl TelemetryState {
         self.process_game_events(&frame);
         self.process_actor(&frame, now, in_game);
         self.process_vehicle(&frame, now);
+        self.track_quantum_distance(&frame);
+        self.alerts.update(&frame, now);
         if self.session.started.is_some() && in_game {
             self.accumulate(&frame, dt);
         }
@@ -794,6 +797,23 @@ impl TelemetryState {
                     self.tracker.hull_band = raw;
                 }
             }
+        }
+    }
+
+    fn track_quantum_distance(&mut self, frame: &TelemetryStreamResponse) {
+        let qt = frame
+            .vehicle
+            .as_ref()
+            .and_then(|f| f.state.as_ref())
+            .and_then(|v| v.quantum_travel.as_ref())
+            .filter(|q| q.state == QuantumTravelState::Traveling as i32);
+        match qt {
+            Some(q) => {
+                if let Some(d) = q.remaining_distance_m {
+                    self.qt_distance_m = Some(self.qt_distance_m.map_or(d, |m| m.max(d)));
+                }
+            }
+            None => self.qt_distance_m = None,
         }
     }
 

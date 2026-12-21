@@ -21,6 +21,8 @@ pub struct SessionUi {
     export_path: String,
     message: Option<(String, bool)>,
     confirm_reset: bool,
+    /// The app archives the session, then resets it.
+    pub reset_requested: bool,
 }
 
 fn default_export_path() -> String {
@@ -420,9 +422,9 @@ fn actions_panel(ui: &mut Ui, s: &mut TelemetryState, st: &mut SessionUi, slot: 
                         .extra_letter_spacing(0.8),
                 );
                 if widgets::hud_button(ui, "Confirmer", theme::BAD).clicked() {
-                    s.reset_session();
+                    st.reset_requested = true;
                     st.confirm_reset = false;
-                    st.message = Some(("Session réinitialisée.".into(), true));
+                    st.message = Some(("Session archivée et réinitialisée.".into(), true));
                 }
                 if widgets::hud_button(ui, "Annuler", theme::MUTED).clicked() {
                     st.confirm_reset = false;
@@ -475,9 +477,9 @@ fn actions_panel_touch(ui: &mut Ui, s: &mut TelemetryState, st: &mut SessionUi, 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 if touch_button(ui, "Confirmer", theme::BAD, half).clicked() {
-                    s.reset_session();
+                    st.reset_requested = true;
                     st.confirm_reset = false;
-                    st.message = Some(("Session réinitialisée.".into(), true));
+                    st.message = Some(("Session archivée et réinitialisée.".into(), true));
                 }
                 if touch_button(ui, "Annuler", theme::MUTED, half).clicked() {
                     st.confirm_reset = false;
@@ -545,7 +547,7 @@ fn hms(d: Duration) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
-fn signed_short(n: i64) -> String {
+pub(crate) fn signed_short(n: i64) -> String {
     if n > 0 {
         format!("+{}", fmt::group_digits(n))
     } else {
@@ -613,7 +615,7 @@ fn stacked_bar(ui: &mut Ui, parts: &[(&str, Duration, Color32)], total: Duration
 }
 
 #[derive(Clone, Copy)]
-enum Glyph {
+pub(crate) enum Glyph {
     Clock,
     Coin,
     Rate,
@@ -710,7 +712,7 @@ fn glyph(p: &egui::Painter, c: Pos2, r: f32, g: Glyph, color: Color32) {
 }
 
 /// HUD stat tile: chamfered plate, glyph badge, caption, big value, small sub-line.
-fn stat_tile(ui: &mut Ui, w: f32, g: Glyph, caption: &str, value: &str, sub: &str, color: Color32) {
+pub(crate) fn stat_tile(ui: &mut Ui, w: f32, g: Glyph, caption: &str, value: &str, sub: &str, color: Color32) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 84.0), Sense::hover());
     let p = ui.painter();
     let hovered = resp.hovered();

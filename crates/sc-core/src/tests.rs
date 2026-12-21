@@ -784,3 +784,198 @@ fn fmt_labels() {
         "Leurres (flares)"
     );
 }
+
+// ---------------------------------------------------------------- alerts
+
+fn kinds(st: &TelemetryState) -> Vec<AlertKind> {
+    st.alerts.active().iter().map(|a| a.kind).collect()
+}
+
+fn ship(seq: u64, shield: f32, hull: f32) -> TelemetryStreamResponse {
+    let mut f = in_game(seq);
+    let v = vehicle(&mut f, "Gladius");
+    v.shields = Some(VehicleShields { level: shield, ..Default::default() });
+    v.health = Some(hull);
+    f
+}
+
+#[test]
+fn shield_alert_needs_charged_shields_and_has_hysteresis() {
+    let mut st = TelemetryState::new(60);
+    let t = Instant::now();
+    let mut feed = |i: u32, level: f32| {
+        st.ingest(ship(i.into(), level, 1.0), t + MS50 * i);
+        (kinds(&st), st.alerts.drain_raised())
+    };
+    assert_eq!(feed(1, 0.0).0, []); // powering up
+    assert_eq!(feed(2, 0.9).0, []);
+    let (active, raised) = feed(3, 0.2);
+    assert_eq!(active, [AlertKind::ShieldsLow]);
+    assert_eq!(raised, [AlertKind::ShieldsLow]);
+    let (active, raised) = feed(4, 0.3); // between both thresholds
+    assert_eq!(active, [AlertKind::ShieldsLow]);
+    assert_eq!(raised, []);
+    assert_eq!(feed(5, 0.4).0, []);
+    // Raised again right away: shown, but not announced twice.
+    let (active, raised) = feed(6, 0.1);
+    assert_eq!(active, [AlertKind::ShieldsLow]);
+    assert_eq!(raised, []);
+}
+
+#[test]
+fn alerts_survive_a_missing_frame_and_clear_after_leaving() {
+    let mut st = TelemetryState::new(60);
+    let t = Instant::now();
+    st.ingest(ship(1, 1.0, 0.1), t);
+    assert_eq!(kinds(&st), [AlertKind::HullCritical]);
+    st.alerts.acknowledge(AlertKind::HullCritical);
+    st.ingest(in_game(2), t + MS50);
+    assert!(st.alerts.active()[0].acknowledged);
+    st.ingest(in_game(3), t + Duration::from_millis(1200));
+    assert_eq!(kinds(&st), []);
+    st.ingest(ship(4, 1.0, 0.1), t + Duration::from_millis(1300));
+    assert!(!st.alerts.active()[0].acknowledged);
+}
+
+#[test]
+fn missile_alert_is_first_and_bridges_flashing() {
+    use vehicle_annunciator::AnnunciatorState as Ann;
+    let mut st = TelemetryState::new(60);
+    let t = Instant::now();
+    let frame = |seq, misl: Ann| {
+        let mut f = ship(seq, 1.0, 0.1);
+        vehicle(&mut f, "Gladius").annunciators =
+            Some(VehicleAnnunciator { misl: misl as i32, ..Default::default() });
+        f
+    };
+    st.ingest(frame(1, Ann::MajorFlashing), t);
+    assert_eq!(kinds(&st), [AlertKind::Missile, AlertKind::HullCritical]);
+    st.ingest(frame(2, Ann::Nominal), t + Duration::from_secs(1));
+    assert_eq!(kinds(&st)[0], AlertKind::Missile);
+    st.ingest(frame(3, Ann::Nominal), t + Duration::from_secs(3));
+    assert_eq!(kinds(&st), [AlertKind::HullCritical]);
+}
+
+#[test]
+fn vitals_alerts_stop_at_death() {
+    let mut st = TelemetryState::new(60);
+    let t = Instant::now();
+    let frame = |seq, health| {
+        let mut f = in_game(seq);
+        let v = vitals(&mut f);
+        v.health = Some(Gauge { current: health, max: 100.0 });
+        v.oxygen = Some(Gauge { current: 5.0, max: 100.0 });
+        f
+    };
+    st.ingest(frame(1, 20.0), t);
+    assert_eq!(kinds(&st), [AlertKind::Oxygen, AlertKind::Health]);
+    st.ingest(frame(2, 0.0), t + MS50);
+    assert_eq!(kinds(&st), []);
+}
+
+#[test]
+fn vehicles_without_a_hydrogen_tank_do_not_alert() {
+    let mut st = TelemetryState::new(60);
+    let t = Instant::now();
+    let frame = |seq, h| {
+        let mut f = in_game(seq);
+        instruments(vehicle(&mut f, "Cyclone")).hydrogen_fuel = h;
+        f
+    };
+    st.ingest(frame(1, 0.0), t);
+    assert_eq!(kinds(&st), []);
+    st.ingest(frame(2, 0.1), t + MS50);
+    assert_eq!(kinds(&st), [AlertKind::HydrogenLow]);
+    st.ingest(frame(3, 0.0), t + MS50 * 2);
+    assert_eq!(kinds(&st), [AlertKind::HydrogenLow]);
+}
+
+#[test]
+fn crime_stat_increase_is_shown_for_a_while() {
+    let mut st = TelemetryState::new(60);
+    let t = Instant::now();
+    let frame = |seq, c| {
+        let mut f = in_game(seq);
+        actor_state(&mut f).crime_stat = c;
+        f
+    };
+    st.ingest(frame(1, 2), t); // already wanted at login: nothing new
+    assert_eq!(kinds(&st), []);
+    st.ingest(frame(2, 3), t + MS50);
+    assert_eq!(kinds(&st), [AlertKind::CrimeStat]);
+    st.ingest(frame(3, 3), t + Duration::from_secs(5));
+    assert_eq!(kinds(&st), [AlertKind::CrimeStat]);
+    st.ingest(frame(4, 3), t + Duration::from_secs(9));
+    assert_eq!(kinds(&st), []);
+}
+
+#[test]
+fn quantum_distance_is_kept_for_the_whole_jump() {
+    let mut st = TelemetryState::new(60);
+    let t = Instant::now();
+    let frame = |seq, state, d| {
+        let mut f = in_game(seq);
+        let v = vehicle(&mut f, "Gladius");
+        set_qt(v, state, Some("Hurston"));
+        v.quantum_travel.as_mut().unwrap().remaining_distance_m = d;
+        f
+    };
+    st.ingest(frame(1, QuantumTravelState::Traveling, Some(1000.0)), t);
+    st.ingest(frame(2, QuantumTravelState::Traveling, Some(400.0)), t + MS50);
+    assert_eq!(st.qt_distance_m, Some(1000.0));
+    st.ingest(frame(3, QuantumTravelState::Cooldown, None), t + MS50 * 2);
+    assert_eq!(st.qt_distance_m, None);
+}
+
+// ---------------------------------------------------------------- session history
+
+fn past(minutes_ago: i64, duration_s: f64, uec: i64) -> SessionSummary {
+    SessionSummary {
+        started_at: Some(chrono::Local::now() - chrono::Duration::minutes(minutes_ago)),
+        duration_s,
+        uec_delta: uec,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn archive_keeps_sessions_in_order_and_skips_short_or_broken_ones() {
+    let a = SessionArchive::with_dir(tmp_dir("archive"));
+    assert!(a.load().unwrap().is_empty());
+    let (old, new) = (past(600, 3600.0, 5000), past(60, 1800.0, -200));
+    assert!(a.append(&new).unwrap());
+    assert!(a.append(&old).unwrap());
+    assert!(!a.append(&past(5, 10.0, 0)).unwrap());
+    let mut text = std::fs::read_to_string(a.path()).unwrap();
+    text.push_str("{broken\n{\"unknown_field\":1,\"started_at\":null}\n");
+    std::fs::write(a.path(), text).unwrap();
+    let all = a.load().unwrap();
+    assert_eq!(all.len(), 3); // the last line only lacks fields: still readable
+    let dated: Vec<_> = all.iter().filter(|s| s.started_at.is_some()).cloned().collect();
+    assert_eq!(dated, [old, new]);
+    let t = HistoryTotals::of(&dated);
+    assert_eq!((t.sessions, t.uec_delta, t.best_uec, t.longest_s), (2, 4800, 5000, 3600.0));
+}
+
+#[test]
+fn archive_recovers_an_interrupted_session_once() {
+    let a = SessionArchive::with_dir(tmp_dir("recover"));
+    assert!(!a.recover().unwrap());
+    let mut s = past(30, 600.0, 100);
+    a.checkpoint(&s).unwrap();
+    assert!(a.recover().unwrap());
+    assert!(!a.recover().unwrap());
+    // The same session, saved again later: only the longest version is kept.
+    s.duration_s = 900.0;
+    a.append(&s).unwrap();
+    assert_eq!(a.load().unwrap(), [s]);
+}
+
+#[test]
+fn config_from_an_older_version_gets_the_new_defaults() {
+    let p = tmp_dir("cfg-old").join("config.toml");
+    std::fs::write(&p, "passphrase = \"x\"\n").unwrap();
+    let c = AppConfig::load_from(&p);
+    assert!(c.alerts_enabled && c.alert_sound && c.favorite_actions.is_empty());
+    assert_eq!((c.passphrase.as_str(), c.alert_volume), ("x", 50));
+}
