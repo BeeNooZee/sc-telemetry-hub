@@ -3906,7 +3906,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sc-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sc-proto",
  "thiserror 1.0.69",
@@ -3918,7 +3918,7 @@ dependencies = [
 
 [[package]]
 name = "sc-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3932,7 +3932,7 @@ dependencies = [
 
 [[package]]
 name = "sc-mock"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3947,7 +3947,7 @@ dependencies = [
 
 [[package]]
 name = "sc-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "prost",
  "protox",
@@ -3957,7 +3957,7 @@ dependencies = [
 
 [[package]]
 name = "sc-telemetry-hub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
