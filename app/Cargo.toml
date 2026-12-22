@@ -23,6 +23,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 chrono.workspace = true
 directories.workspace = true
+serde_json.workspace = true
+# Update check: one HTTPS request.
+ureq = "3"
 # Alert sounds: output only, no decoders.
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 

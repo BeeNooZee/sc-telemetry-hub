@@ -17,15 +17,18 @@ Dernière version pour Windows et macOS : [page Releases](https://github.com/Bee
 
 | Tableau de bord | Vaisseau |
 |---|---|
-| ![Tableau de bord](docs/screenshots/01-dashboard.png) | ![Vaisseau](docs/screenshots/03-vehicle.png) |
+| ![Tableau de bord](docs/screenshots/01-dashboard.png) | ![Vaisseau](docs/screenshots/04-vehicle.png) |
 | **Personnage** | **Journal** |
-| ![Personnage](docs/screenshots/02-character.png) | ![Journal](docs/screenshots/07-journal.png) |
-| **Historique** | |
-| ![Historique](docs/screenshots/06-history.png) | |
+| ![Personnage](docs/screenshots/03-character.png) | ![Journal](docs/screenshots/11-journal.png) |
+| **Mon hub** | **Checklists** |
+| ![Mon hub](docs/screenshots/02-hub.png) | ![Checklists](docs/screenshots/06-checklists.png) |
+| **Gains** | **Hangar** |
+| ![Gains](docs/screenshots/08-earnings.png) | ![Hangar](docs/screenshots/10-hangar.png) |
 
 ### Mode Corsair Xeneon Edge (2560×720 tactile)
 
 ![HUD Xeneon Edge](docs/screenshots/edge-hud.png)
+![Mon hub Xeneon Edge](docs/screenshots/edge-hub.png)
 ![Deck Xeneon Edge](docs/screenshots/edge-deck.png)
 
 Change de mode à tout moment avec **F9** ou le bouton « Mode Xeneon Edge » / « Mode PC ». Le choix est conservé au lancement suivant.
@@ -38,22 +41,39 @@ Onglets tactiles en haut, page **HUD** qui tient sur un seul écran, **Deck** de
 | Page | Contenu |
 |---|---|
 | Tableau de bord | Vue d'ensemble : vitals, position, vaisseau, économie, contrat suivi |
+| **Mon hub** | Tes propres pages : modules d'information, touches d'action et checklists côte à côte, à déplacer et redimensionner |
 | Personnage | Santé, oxygène, faim, soif, température, rythme cardiaque, gravité, pression, environnement, position complète, contrat |
 | Vaisseau | Instruments de vol, compas, G-mètre, carburants H₂ et quantique, boost, annonciateurs, boucliers par face, coque, alimentation, IFCS, saut quantique (ETA, distance) |
 | Armes | Preset, armes, contre-mesures, réglages, tourelle, retour de force |
+| **Checklists** | Modèles liés au jeu ou listes écrites à la main ; les étapes AUTO se cochent grâce à la télémétrie |
 | Session | aUEC gagnés et aUEC/h, morts, sauts quantiques, distance parcourue, temps à pied/en vol/en EVA, lieux visités, export JSON |
-| Historique | Sessions passées conservées d'un lancement à l'autre : totaux, records, gain par session, détail (véhicules, lieux) |
+| **Gains** | Objectif aUEC avec temps restant estimé, solde dans le temps, gain par contrat, contrats les plus rentables |
+| Historique | Sessions passées conservées d'un lancement à l'autre : totaux, records, détail, et **carnet de vol** (chronologie) de chaque session |
+| **Hangar** | Une fiche par vaisseau : temps aux commandes, distance, vitesse et G max, sauts, atterrissages, morts |
 | Journal | Événements dérivés (arrivées, juridictions, zone d'armistice, QT, dégâts, gains, CrimeStat, alertes vitales…) avec filtres |
 | Actions | Liste et déclenchement des actions autorisées par le jeu (train d'atterrissage, lumières, ping…), favoris épinglés en tête |
 | Performances | FPS, temps de frame, VRAM, ping, perte de paquets, FPS serveur, shard |
-| Paramètres | Endpoint, passphrase, toujours au premier plan, alertes (affichage, son, volume), aide à l'activation |
+| Paramètres | Liaison, préférences, thèmes, langue (français / anglais), alertes programmables, mises à jour, aide à l'activation |
+
+### Mon hub
+
+Bouton **Modifier** : toucher un module pour le régler (largeur, hauteur, ordre), le glisser pour le déplacer, en ajouter depuis la liste
+« Informations / Checklists / Actions ». Jusqu'à 8 pages. Rien n'est envoyé au jeu pendant la modification ; ensuite, un appui = une action.
+
+### Checklists
+
+- Huit modèles liés au jeu (départ, saut quantique, atterrissage, combat, EVA, livraison, minage, forme du pilote), tous modifiables.
+- Ou une liste à toi, avec des étapes à cocher à la main et des étapes AUTO choisies parmi 36 états du jeu (moteurs allumés, train rentré…).
+- Une checklist ne fait que se cocher : elle n'envoie jamais rien au jeu.
 
 ### Alertes en jeu
 
-Affichées par-dessus toutes les pages, avec un son généré (désactivable) :
+Affichées par-dessus toutes les pages, avec un son généré (désactivable). Chaque alerte s'active et son seuil se règle dans
+Paramètres > Alertes. Réglages d'origine :
 
 - **critiques** : missile en approche, coque < 25 %, oxygène < 25 %, santé < 30 % ; elles restent jusqu'au retour à la normale ;
-- **attention** : boucliers < 25 %, hydrogène ou carburant quantique < 15 %, température corporelle, radiations, hausse du CrimeStat ; elles se masquent après 8 s.
+- **attention** : boucliers < 25 %, hydrogène ou carburant quantique < 15 %, température corporelle, radiations, hausse du CrimeStat ; elles se masquent après 8 s ;
+- **désactivées au départ** : altitude basse train rentré, accélération forte, faim, soif, contrat bientôt expiré.
 
 Toucher une alerte la masque jusqu'à la prochaine fois.
 
@@ -87,8 +107,10 @@ Il faut une version du jeu ≥ 5.0.205. Dans `Game.log`, cherche `Local services
 
 ## Données et confidentialité
 
-- L'app lit uniquement la télémétrie que le jeu expose sur ta machine. Rien n'est envoyé sur Internet.
-- Elle stocke en local, sans chiffrement : la configuration (dont la passphrase), le journal et l'historique des sessions.
+- L'app lit uniquement la télémétrie que le jeu expose sur ta machine. Aucune donnée de jeu ou personnelle n'est envoyée sur Internet.
+- Seul accès à Internet : au démarrage, l'app demande à GitHub le numéro de la dernière version (GitHub voit donc ton adresse IP, comme pour
+  toute visite). Désactivable dans Paramètres > Général. Rien n'est téléchargé ni installé automatiquement.
+- Elle stocke en local, sans chiffrement : la configuration (dont la passphrase), le journal, l'historique des sessions et les checklists.
   Le journal se désactive dans Paramètres ; pour tout effacer, supprime le dossier `sc-telemetry-hub` des données d'application.
 - Une action n'est envoyée au jeu que lorsque tu appuies dessus. Aucune automatisation.
 - Question ou problème : [Issues](https://github.com/BeeNooZee/sc-telemetry-hub/issues).
@@ -123,7 +145,8 @@ Aucune installation de `protoc` n'est nécessaire : les `.proto` sont compilés 
 ## Limites
 
 - L'API n'est pas rétrocompatible entre les patchs : si CIG change les `.proto`, il faudra les mettre à jour dans `crates/sc-proto/proto`.
-- Certains noms d'actions du simulateur sont inventés. La page Actions affiche toujours la liste réelle renvoyée par le jeu.
+- Le jeu n'annonce pas le paiement des contrats : le gain retenu est la hausse du solde juste après la fin du contrat suivi.
+- Testée avec un simulateur, pas encore avec le vrai jeu.
 - Projet communautaire non affilié à Cloud Imperium Games.
 
 ## Licences

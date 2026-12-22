@@ -50,7 +50,7 @@ pub fn paint_plate(rect: Rect, cut: f32, fill: Color32, border: Color32, accent:
 
 /// Holo panel with a title strip and an optional right-aligned code (e.g. "SYS-01").
 pub fn panel<R>(ui: &mut Ui, title: &str, code: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
-    panel_tinted(ui, title, code, theme::PRIMARY, body)
+    panel_tinted(ui, title, code, theme::primary(), body)
 }
 
 /// [`panel`] with a custom accent color (e.g. red for alerts, amber for economy).
@@ -78,7 +78,7 @@ pub fn panel_tinted<R>(
                 ui.label(
                     RichText::new(title.to_uppercase())
                         .font(theme::font_display(12.5))
-                        .color(theme::TEXT_BRIGHT)
+                        .color(theme::text_bright())
                         .extra_letter_spacing(1.6),
                 );
                 if !code.is_empty() {
@@ -94,7 +94,7 @@ pub fn panel_tinted<R>(
             body(ui)
         });
     let rect = inner.response.rect;
-    let shapes = paint_plate(rect, 12.0, theme::PANEL, theme::LINE, accent);
+    let shapes = paint_plate(rect, 12.0, theme::panel(), theme::line(), accent);
     ui.painter().set(bg, Shape::Vec(shapes));
     inner.inner
 }
@@ -111,13 +111,13 @@ pub fn section(ui: &mut Ui, title: &str) {
         ui.label(
             RichText::new(title.to_uppercase())
                 .font(theme::font_bold(12.5))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(1.2),
         );
         let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
         ui.painter().line_segment(
             [Pos2::new(r.left(), r.center().y), Pos2::new(r.right(), r.center().y)],
-            Stroke::new(1.0, theme::LINE),
+            Stroke::new(1.0, theme::line()),
         );
     });
 }
@@ -195,7 +195,7 @@ pub fn seg_bar(ui: &mut Ui, ratio: f32, color: Color32, height: f32, segments: u
             seg.right_bottom() - Vec2::new(skew, 0.0),
         ];
         let f = (filled - i as f32).clamp(0.0, 1.0);
-        p.add(Shape::convex_polygon(pts.clone(), theme::OFF, Stroke::NONE));
+        p.add(Shape::convex_polygon(pts.clone(), theme::off(), Stroke::NONE));
         if f > 0.0 {
             p.add(Shape::convex_polygon(pts.clone(), alpha(color, 0.35 + 0.65 * f), Stroke::NONE));
         }
@@ -219,7 +219,7 @@ pub fn gauge(ui: &mut Ui, label: &str, value: f32, max: f32, text: &str, tone: T
             ui.label(
                 RichText::new(label.to_uppercase())
                     .font(theme::font_bold(12.5))
-                    .color(theme::MUTED)
+                    .color(theme::muted())
                     .extra_letter_spacing(0.8),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -240,7 +240,7 @@ pub fn ratio_gauge(ui: &mut Ui, label: &str, ratio: f32, tone: Tone) {
 pub fn proto_gauge(ui: &mut Ui, label: &str, g: Option<&sc_proto::Gauge>, unit: &str, tone: Tone) {
     match g {
         Some(g) => gauge(ui, label, g.current, g.max, &format!("{:.0} / {:.0}{unit}", g.current, g.max), tone),
-        None => gauge(ui, label, 0.0, 1.0, "—", Tone::Fixed(theme::MUTED)),
+        None => gauge(ui, label, 0.0, 1.0, "—", Tone::Fixed(theme::muted())),
     }
 }
 
@@ -263,35 +263,35 @@ pub fn arc_gauge(ui: &mut Ui, ratio: f32, value: &str, caption: &str, color: Col
             .collect()
     };
     // Outer thin ring + ticks.
-    p.add(Shape::line(arc(a0, a0 + sweep, r + 9.0), Stroke::new(1.0, theme::LINE)));
+    p.add(Shape::line(arc(a0, a0 + sweep, r + 9.0), Stroke::new(1.0, theme::line())));
     for i in 0..=10 {
         let a = (a0 + sweep * i as f32 / 10.0).to_radians();
         let dir = Vec2::new(a.cos(), a.sin());
         let len = if i % 5 == 0 { 6.0 } else { 3.0 };
-        p.line_segment([c + dir * (r + 9.0), c + dir * (r + 9.0 + len)], Stroke::new(1.0, theme::LINE_BRIGHT));
+        p.line_segment([c + dir * (r + 9.0), c + dir * (r + 9.0 + len)], Stroke::new(1.0, theme::line_bright()));
     }
     // Track and value.
-    p.add(Shape::line(arc(a0, a0 + sweep, r), Stroke::new(7.0, theme::OFF)));
+    p.add(Shape::line(arc(a0, a0 + sweep, r), Stroke::new(7.0, theme::off())));
     if ratio > 0.0 {
         let end = a0 + sweep * ratio;
         p.add(Shape::line(arc(a0, end, r), Stroke::new(14.0, alpha(color, 0.12))));
         p.add(Shape::line(arc(a0, end, r), Stroke::new(7.0, color)));
         let a = end.to_radians();
-        p.circle_filled(c + Vec2::new(a.cos(), a.sin()) * r, 4.5, theme::TEXT_BRIGHT);
+        p.circle_filled(c + Vec2::new(a.cos(), a.sin()) * r, 4.5, theme::text_bright());
     }
     // Inner dashed ring.
     for i in 0..36 {
         let a = (i as f32 * 10.0).to_radians();
         let dir = Vec2::new(a.cos(), a.sin());
-        p.line_segment([c + dir * (r - 12.0), c + dir * (r - 14.0)], Stroke::new(1.0, alpha(theme::PRIMARY, 0.25)));
+        p.line_segment([c + dir * (r - 12.0), c + dir * (r - 14.0)], Stroke::new(1.0, alpha(theme::primary(), 0.25)));
     }
-    p.text(c, Align2::CENTER_CENTER, value, theme::font_display(size * 0.15), theme::TEXT_BRIGHT);
+    p.text(c, Align2::CENTER_CENTER, value, theme::font_display(size * 0.15), theme::text_bright());
     p.text(
         Pos2::new(c.x, rect.bottom() - size * 0.06),
         Align2::CENTER_CENTER,
         caption.to_uppercase(),
         theme::font_bold(size * 0.085),
-        theme::MUTED,
+        theme::muted(),
     );
     resp
 }
@@ -311,7 +311,7 @@ pub fn stat(ui: &mut Ui, caption: &str, value: impl Into<String>, color: Color32
         ui.label(
             RichText::new(caption.to_uppercase())
                 .font(theme::font_bold(12.0))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(1.0),
         );
         ui.label(RichText::new(value.into()).font(theme::font_display(19.0)).color(color));
@@ -324,7 +324,7 @@ pub fn big_readout(ui: &mut Ui, value: &str, unit: &str, color: Color32, size: f
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(RichText::new(value).font(theme::font_display(size)).color(color));
         if !unit.is_empty() {
-            ui.label(RichText::new(unit).font(theme::font_mono(size * 0.45)).color(theme::MUTED));
+            ui.label(RichText::new(unit).font(theme::font_mono(size * 0.45)).color(theme::muted()));
         }
     });
 }
@@ -332,13 +332,13 @@ pub fn big_readout(ui: &mut Ui, value: &str, unit: &str, color: Color32, size: f
 /// Filled chamfered tag with dark text (status).
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let font = theme::font_bold(13.5);
-    let galley = ui.painter().layout_no_wrap(text.to_uppercase(), font, theme::BG_DEEP);
+    let galley = ui.painter().layout_no_wrap(text.to_uppercase(), font, theme::bg_deep());
     let size = galley.size() + Vec2::new(22.0, 6.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter();
     p.add(Shape::convex_polygon(chamfer(rect.expand(2.0), 7.0), alpha(color, 0.18), Stroke::NONE));
     p.add(Shape::convex_polygon(chamfer(rect, 6.0), color, Stroke::NONE));
-    p.galley(rect.center() - galley.size() / 2.0, galley, theme::BG_DEEP);
+    p.galley(rect.center() - galley.size() / 2.0, galley, theme::bg_deep());
     resp
 }
 
@@ -375,8 +375,8 @@ pub fn led_dot(ui: &mut Ui, color: Color32, pulsing: bool) {
 /// LED + label for a boolean state.
 pub fn led(ui: &mut Ui, label: &str, on: bool) {
     ui.horizontal(|ui| {
-        led_dot(ui, if on { theme::GOOD } else { theme::OFF }, false);
-        ui.label(RichText::new(label).color(if on { theme::TEXT } else { theme::MUTED }));
+        led_dot(ui, if on { theme::good() } else { theme::off() }, false);
+        ui.label(RichText::new(label).color(if on { theme::text() } else { theme::muted() }));
     });
 }
 
@@ -390,7 +390,7 @@ pub fn kv(ui: &mut Ui, key: &str, value: impl Into<WidgetText>) {
     ui.label(
         RichText::new(key.to_uppercase())
             .font(theme::font_bold(12.5))
-            .color(theme::MUTED)
+            .color(theme::muted())
             .extra_letter_spacing(0.6),
     );
     ui.label(value);
@@ -399,7 +399,7 @@ pub fn kv(ui: &mut Ui, key: &str, value: impl Into<WidgetText>) {
 
 /// Monospace value text for [`kv`].
 pub fn mono(text: impl Into<String>) -> RichText {
-    RichText::new(text.into()).font(theme::font_mono(14.5)).color(theme::TEXT_BRIGHT)
+    RichText::new(text.into()).font(theme::font_mono(14.5)).color(theme::text_bright())
 }
 
 /// Waiting/empty-state message with a dim scanning bar.
@@ -414,10 +414,10 @@ pub fn placeholder(ui: &mut Ui, text: &str) {
             ui.painter().rect_filled(
                 Rect::from_min_size(Pos2::new(r.left() + i as f32 * 6.0, r.top() + 4.0), Vec2::new(4.0, 6.0)),
                 0.0,
-                alpha(theme::PRIMARY, a),
+                alpha(theme::primary(), a),
             );
         }
-        ui.label(RichText::new(text).italics().color(theme::MUTED));
+        ui.label(RichText::new(text).italics().color(theme::muted()));
     });
     ui.add_space(6.0);
 }
@@ -441,7 +441,7 @@ pub fn hud_button(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let pts = chamfer(rect, 7.0);
     p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
     p.add(Shape::closed_line(pts, Stroke::new(if hovered { 1.5 } else { 1.0 }, color)));
-    let text_color = if hovered { theme::TEXT_BRIGHT } else { color };
+    let text_color = if hovered { theme::text_bright() } else { color };
     p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, text_color);
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -457,7 +457,7 @@ pub fn history_plot(ui: &mut Ui, id: &str, title: &str, h: &History, color: Colo
         ui.label(
             RichText::new(title.to_uppercase())
                 .font(theme::font_bold(12.5))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(0.8),
         );
         if let Some(v) = h.last() {
@@ -481,7 +481,7 @@ pub fn history_plot(ui: &mut Ui, id: &str, title: &str, h: &History, color: Colo
         .set_margin_fraction(Vec2::new(0.0, 0.12))
         .x_axis_formatter(|m, _| crate::fmt::fmt_secs(m.value))
         .y_axis_min_width(36.0)
-        .cursor_color(alpha(theme::PRIMARY, 0.5))
+        .cursor_color(alpha(theme::primary(), 0.5))
         .label_formatter(move |pos| {
             let p = match pos {
                 egui_plot::HoverPosition::NearDataPoint { position, .. } => *position,
@@ -504,8 +504,8 @@ pub fn history_plot(ui: &mut Ui, id: &str, title: &str, h: &History, color: Colo
     ui.painter().set(
         bg,
         Shape::Vec(vec![
-            Shape::rect_filled(rect, 0.0, Color32::from_rgba_premultiplied(2, 8, 14, 140)),
-            Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, alpha(theme::LINE, 0.6)), egui::StrokeKind::Inside),
+            Shape::rect_filled(rect, 0.0, theme::dark(2, 8, 14, 140)),
+            Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, alpha(theme::line(), 0.6)), egui::StrokeKind::Inside),
         ]),
     );
 }
@@ -518,9 +518,9 @@ pub fn compass(ui: &mut Ui, heading_deg: f32, size: f32) {
     let p = ui.painter_at(rect.expand(4.0));
     let c = rect.center();
     let r = size * 0.44;
-    p.circle_filled(c, r + 4.0, alpha(theme::PRIMARY, 0.04));
-    p.circle_stroke(c, r, Stroke::new(1.5, theme::LINE_BRIGHT));
-    p.circle_stroke(c, r * 0.62, Stroke::new(1.0, alpha(theme::PRIMARY, 0.2)));
+    p.circle_filled(c, r + 4.0, alpha(theme::primary(), 0.04));
+    p.circle_stroke(c, r, Stroke::new(1.5, theme::line_bright()));
+    p.circle_stroke(c, r * 0.62, Stroke::new(1.0, alpha(theme::primary(), 0.2)));
     let heading = if heading_deg.is_finite() { heading_deg } else { 0.0 };
     let at = |deg: f32, radius: f32| -> Pos2 {
         let a = (deg - heading).to_radians();
@@ -529,11 +529,11 @@ pub fn compass(ui: &mut Ui, heading_deg: f32, size: f32) {
     for d in (0..360).step_by(5) {
         let df = d as f32;
         let (len, w, col) = if d % 30 == 0 {
-            (10.0, 1.6, theme::PRIMARY)
+            (10.0, 1.6, theme::primary())
         } else if d % 10 == 0 {
-            (6.0, 1.0, theme::LINE_BRIGHT)
+            (6.0, 1.0, theme::line_bright())
         } else {
-            (3.0, 1.0, theme::LINE)
+            (3.0, 1.0, theme::line())
         };
         p.line_segment([at(df, r), at(df, r - len)], Stroke::new(w, col));
     }
@@ -543,16 +543,16 @@ pub fn compass(ui: &mut Ui, heading_deg: f32, size: f32) {
             Align2::CENTER_CENTER,
             lbl,
             theme::font_display(13.0),
-            if d == 0.0 { theme::ACCENT } else { theme::TEXT },
+            if d == 0.0 { theme::accent() } else { theme::text() },
         );
     }
     let top = c - Vec2::new(0.0, r + 2.0);
     p.add(Shape::convex_polygon(
         vec![top + Vec2::new(-6.0, -8.0), top + Vec2::new(6.0, -8.0), top + Vec2::new(0.0, 4.0)],
-        theme::ACCENT,
+        theme::accent(),
         Stroke::NONE,
     ));
-    p.text(c, Align2::CENTER_CENTER, format!("{heading:03.0}°"), theme::font_display(18.0), theme::TEXT_BRIGHT);
+    p.text(c, Align2::CENTER_CENTER, format!("{heading:03.0}°"), theme::font_display(18.0), theme::text_bright());
 }
 
 /// Shield faces drawn as glowing arcs around a ship silhouette.
@@ -575,8 +575,8 @@ pub fn shield_faces(ui: &mut Ui, faces: &[f32], size: f32) {
         c + Vec2::new(-s * 1.2, s * 0.9),
         c + Vec2::new(-s * 0.45, -s * 0.2),
     ];
-    p.add(Shape::closed_line(hull.clone(), Stroke::new(1.5, theme::PRIMARY)));
-    p.add(Shape::closed_line(hull, Stroke::new(5.0, alpha(theme::PRIMARY, 0.12))));
+    p.add(Shape::closed_line(hull.clone(), Stroke::new(1.5, theme::primary())));
+    p.add(Shape::closed_line(hull, Stroke::new(5.0, alpha(theme::primary(), 0.12))));
 
     let spans: Vec<(f32, f32)> = match faces.len() {
         1 => vec![(0.0, 360.0)],
@@ -585,17 +585,17 @@ pub fn shield_faces(ui: &mut Ui, faces: &[f32], size: f32) {
         _ => Vec::new(),
     };
     if spans.is_empty() {
-        p.text(c + Vec2::new(0.0, r), Align2::CENTER_CENTER, "—", FontId::proportional(12.0), theme::MUTED);
+        p.text(c + Vec2::new(0.0, r), Align2::CENTER_CENTER, "—", FontId::proportional(12.0), theme::muted());
         return;
     }
     for (&(a0, a1), &v) in spans.iter().zip(faces) {
         let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
         let color = if v <= 0.01 {
-            theme::BAD
+            theme::bad()
         } else if v < 0.35 {
-            theme::WARN
+            theme::warn()
         } else {
-            theme::SHIELD
+            theme::shield()
         };
         let gap = if faces.len() > 1 { 5.0 } else { 0.0 };
         let n = 28;
@@ -606,13 +606,13 @@ pub fn shield_faces(ui: &mut Ui, faces: &[f32], size: f32) {
                 c + Vec2::new(a.sin(), -a.cos()) * r
             })
             .collect();
-        p.add(Shape::line(pts.clone(), Stroke::new(7.0, theme::OFF)));
+        p.add(Shape::line(pts.clone(), Stroke::new(7.0, theme::off())));
         p.add(Shape::line(pts.clone(), Stroke::new(16.0, alpha(color, 0.10 * v))));
         p.add(Shape::line(pts, Stroke::new(7.0, alpha(color, 0.25 + 0.75 * v))));
         if faces.len() > 1 {
             let mid = ((a0 + a1) / 2.0).to_radians();
             let lp = c + Vec2::new(mid.sin(), -mid.cos()) * (r + 18.0);
-            p.text(lp, Align2::CENTER_CENTER, format!("{:.0}", v * 100.0), theme::font_mono(12.0), theme::TEXT);
+            p.text(lp, Align2::CENTER_CENTER, format!("{:.0}", v * 100.0), theme::font_mono(12.0), theme::text());
         }
     }
 }

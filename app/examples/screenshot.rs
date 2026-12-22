@@ -2,7 +2,9 @@
 //!
 //! cargo run -p sc-telemetry-hub --example screenshot -- <out_dir> [sim_seconds] [page]
 //! `page` = optional page index (1-based, 0 = all) to render only that page.
-//! Append `edge` to render the Corsair Xeneon Edge layout at 2560x720.
+//! Append `edge` to render the Corsair Xeneon Edge layout at 2560x720, `en` for English,
+//! `theme=amber` for another theme, `tab=2` for a settings tab, `logbook` for a flight log,
+//! `edit` for the edit mode of the hub and the checklists.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +16,10 @@ fn main() {
     let out = std::path::PathBuf::from(args.next().unwrap_or_else(|| "screenshots".into()));
     let secs: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(160.0);
     let only: Option<usize> = args.next().and_then(|s| s.parse().ok()).filter(|&p| p > 0);
-    let edge = args.any(|a| a == "edge");
+    let rest: Vec<String> = args.collect();
+    let has = |k: &str| rest.iter().any(|a| a == k);
+    let value = |k: &str| rest.iter().find_map(|a| a.strip_prefix(k).map(str::to_owned));
+    let edge = has("edge");
     std::fs::create_dir_all(&out).expect("create out dir");
 
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
@@ -27,6 +32,19 @@ fn main() {
     if edge {
         app.set_display_mode(sc_core::DisplayMode::XeneonEdge);
     }
+    if has("en") {
+        app.config.language = sc_core::i18n::Lang::En;
+    }
+    if let Some(t) = value("theme=") {
+        app.config.theme = serde_json::from_value(serde_json::Value::String(t)).expect("theme name");
+    }
+    app.config.uec_goal = 2_500_000;
+    app.config.uec_goal_name = "Cutlass Black".into();
+    app.show_for_display(value("tab=").and_then(|t| t.parse().ok()).unwrap_or(0), has("logbook"));
+    if has("edit") {
+        app.edit_for_display();
+    }
+    app.checklists_for_display().start(0);
     let size = if edge { egui::vec2(2560.0, 720.0) } else { egui::vec2(1440.0, 900.0) };
     let pages: Vec<Page> = if edge { Page::EDGE.to_vec() } else { Page::ALL.to_vec() };
     let prefix = if edge { "edge-" } else { "" };
@@ -39,6 +57,7 @@ fn main() {
     for i in 0..=n {
         let t = i as f64 * step;
         let frame = sim.frame(Duration::from_secs_f64(t));
+        app.checklists_for_display().update(&frame);
         app.state.ingest(frame, base + Duration::from_secs_f64(t));
     }
 

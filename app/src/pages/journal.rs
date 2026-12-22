@@ -3,6 +3,7 @@
 //! Also hosts a few small HUD form controls (search field, toggle switch, scanning loader)
 //! shared with the Actions and Settings pages.
 
+use sc_core::i18n::tr;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use sc_core::{EventKind, EventLogEntry, TelemetryState};
@@ -33,23 +34,23 @@ impl Default for JournalUi {
 
 pub fn kind_label(k: EventKind) -> &'static str {
     match k {
-        EventKind::Game => "Jeu",
-        EventKind::Location => "Lieu",
-        EventKind::Vehicle => "Véhicule",
-        EventKind::Economy => "Économie",
-        EventKind::Vitals => "Santé",
-        EventKind::System => "Système",
+        EventKind::Game => tr("Jeu"),
+        EventKind::Location => tr("Lieu"),
+        EventKind::Vehicle => tr("Véhicule"),
+        EventKind::Economy => tr("Économie"),
+        EventKind::Vitals => tr("Santé"),
+        EventKind::System => tr("Système"),
     }
 }
 
 pub fn kind_color(k: EventKind) -> Color32 {
     match k {
-        EventKind::Game => theme::BAD,
-        EventKind::Location => theme::INFO,
-        EventKind::Vehicle => theme::SHIELD,
-        EventKind::Economy => theme::ACCENT,
-        EventKind::Vitals => theme::GOOD,
-        EventKind::System => theme::MUTED,
+        EventKind::Game => theme::bad(),
+        EventKind::Location => theme::primary(),
+        EventKind::Vehicle => theme::shield(),
+        EventKind::Economy => theme::accent(),
+        EventKind::Vitals => theme::good(),
+        EventKind::System => theme::muted(),
     }
 }
 
@@ -80,17 +81,17 @@ pub fn show(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi) {
     }
 
     // ---- control deck
-    widgets::panel(ui, "Journal de mission", "LOG-06", |ui| {
+    widgets::panel(ui, tr("Journal de mission"), "LOG-06", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             let all_on = st.enabled.iter().all(|b| *b);
-            if filter_chip(ui, "Tous", s.events.len(), theme::TEXT_BRIGHT, all_on).clicked() {
+            if filter_chip(ui, tr("Tous"), s.events.len(), theme::text_bright(), all_on).clicked() {
                 st.enabled = [!all_on; 6];
             }
             let (r, _) = ui.allocate_exact_size(Vec2::new(9.0, 26.0), Sense::hover());
             ui.painter().line_segment(
                 [Pos2::new(r.center().x, r.top() + 4.0), Pos2::new(r.center().x, r.bottom() - 4.0)],
-                Stroke::new(1.0, theme::LINE_BRIGHT),
+                Stroke::new(1.0, theme::line_bright()),
             );
             for (i, k) in KINDS.iter().enumerate() {
                 if filter_chip(ui, kind_label(*k), counts[i], kind_color(*k), st.enabled[i]).clicked() {
@@ -101,19 +102,19 @@ pub fn show(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 330.0).clamp(220.0, 460.0);
-            search_field(ui, &mut st.search, "message, lieu, véhicule…", w);
+            search_field(ui, &mut st.search, tr("message, lieu, véhicule…"), w);
             ui.add_space(10.0);
-            toggle_switch(ui, &mut st.auto_scroll, "Défilement auto");
+            toggle_switch(ui, &mut st.auto_scroll, tr("Défilement auto"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{:>3} / {}", rows.len(), s.events.len()))
                         .font(theme::font_mono(15.0))
-                        .color(if rows.len() == s.events.len() { theme::PRIMARY } else { theme::ACCENT }),
+                        .color(if rows.len() == s.events.len() { theme::primary() } else { theme::accent() }),
                 );
                 ui.label(
-                    RichText::new("AFFICHÉS")
+                    RichText::new(tr("AFFICHÉS"))
                         .font(theme::font_bold(12.0))
-                        .color(theme::MUTED)
+                        .color(theme::muted())
                         .extra_letter_spacing(1.2),
                 );
             });
@@ -134,14 +135,14 @@ fn show_wide(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi, counts: &[usiz
         ui.allocate_ui_with_layout(Vec2::new(side_w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_width(side_w);
             let top = ui.cursor().top();
-            widgets::panel(ui, "Journal de mission", "LOG-06", |ui| {
-                search_field(ui, &mut st.search, "message, lieu, véhicule…", ui.available_width());
+            widgets::panel(ui, tr("Journal de mission"), "LOG-06", |ui| {
+                search_field(ui, &mut st.search, tr("message, lieu, véhicule…"), ui.available_width());
                 ui.add_space(10.0);
                 let w = ui.available_width();
                 let cw = (w - 8.0) / 2.0;
                 let all_on = st.enabled.iter().all(|b| *b);
                 let chip = Vec2::new(w, 44.0);
-                if touch_chip(ui, "Tous", s.events.len(), theme::TEXT_BRIGHT, all_on, chip).clicked() {
+                if touch_chip(ui, tr("Tous"), s.events.len(), theme::text_bright(), all_on, chip).clicked() {
                     st.enabled = [!all_on; 6];
                 }
                 ui.add_space(2.0);
@@ -157,26 +158,26 @@ fn show_wide(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi, counts: &[usiz
                     });
                 }
                 ui.add_space(8.0);
-                widgets::section(ui, "Affichage");
+                widgets::section(ui, tr("Affichage"));
                 // Whole row is a touch target for the auto-scroll switch.
                 let (row, row_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
                 if row_resp.hovered() {
-                    ui.painter().rect_filled(row, 0.0, alpha(theme::PRIMARY, 0.05));
+                    ui.painter().rect_filled(row, 0.0, alpha(theme::primary(), 0.05));
                 }
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row.shrink2(Vec2::new(4.0, 0.0))).layout(
                     egui::Layout::left_to_right(egui::Align::Center),
                 ));
-                toggle_switch(&mut child, &mut st.auto_scroll, "Défilement auto");
+                toggle_switch(&mut child, &mut st.auto_scroll, tr("Défilement auto"));
                 child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{:>3} / {}", rows.len(), s.events.len()))
                             .font(theme::font_mono(16.0))
-                            .color(if rows.len() == s.events.len() { theme::PRIMARY } else { theme::ACCENT }),
+                            .color(if rows.len() == s.events.len() { theme::primary() } else { theme::accent() }),
                     );
                     ui.label(
-                        RichText::new("AFFICHÉS")
+                        RichText::new(tr("AFFICHÉS"))
                             .font(theme::font_bold(12.0))
-                            .color(theme::MUTED)
+                            .color(theme::muted())
                             .extra_letter_spacing(1.2),
                     );
                 });
@@ -184,21 +185,21 @@ fn show_wide(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi, counts: &[usiz
                     st.auto_scroll = !st.auto_scroll;
                 }
                 ui.add_space(6.0);
-                widgets::section(ui, "Répartition par canal");
+                widgets::section(ui, tr("Répartition par canal"));
                 ui.add_space(2.0);
                 distribution_bar(ui, counts);
                 if let Some(e) = s.events.back() {
                     ui.add_space(8.0);
-                    widgets::section(ui, "Dernier événement");
+                    widgets::section(ui, tr("Dernier événement"));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(e.at.format("%H:%M:%S").to_string()).font(theme::font_mono(15.0)).color(theme::TEXT_BRIGHT));
+                        ui.label(RichText::new(e.at.format("%H:%M:%S").to_string()).font(theme::font_mono(15.0)).color(theme::text_bright()));
                         ui.label(
                             RichText::new(kind_label(e.kind).to_uppercase())
                                 .font(theme::font_bold(13.0))
                                 .color(kind_color(e.kind)),
                         );
                     });
-                    ui.label(RichText::new(e.message.replace('→', "›")).font(theme::font_body(15.0)).color(theme::TEXT));
+                    ui.label(RichText::new(e.message.replace('→', "›")).font(theme::font_body(15.0)).color(theme::text()));
                 }
                 // Stretch to the full column height.
                 let extra = h - (ui.min_rect().bottom() - top) - 12.0 - ui.spacing().item_spacing.y;
@@ -214,13 +215,13 @@ fn show_wide(ui: &mut Ui, s: &TelemetryState, st: &mut JournalUi, counts: &[usiz
 }
 
 fn log_panel(ui: &mut Ui, s: &TelemetryState, st: &JournalUi, rows: &[(usize, &EventLogEntry)], needle: &str, row_h: f32) {
-    let title = if rows.is_empty() { "Flux d'événements" } else { "Flux d'événements · en direct" };
+    let title = if rows.is_empty() { tr("Flux d'événements") } else { tr("Flux d'événements · en direct") };
     widgets::panel(ui, title, "STREAM", |ui| {
         if rows.is_empty() {
             let (headline, sub) = if s.events.is_empty() {
-                ("En attente de télémétrie", "Les événements du jeu apparaîtront ici dès réception des premières trames.")
+                (tr("En attente de télémétrie"), tr("Les événements du jeu apparaîtront ici dès réception des premières trames."))
             } else {
-                ("Aucun résultat", "Aucun événement ne correspond aux filtres ou à la recherche actuels.")
+                (tr("Aucun résultat"), tr("Aucun événement ne correspond aux filtres ou à la recherche actuels."))
             };
             empty_state(ui, headline, sub, ui.available_height().max(180.0) - 6.0);
             return;
@@ -254,14 +255,14 @@ const TAG_W: f32 = 96.0;
 fn column_header(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 0.0, alpha(theme::PRIMARY, 0.05));
-    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::LINE));
+    p.rect_filled(rect, 0.0, alpha(theme::primary(), 0.05));
+    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::line()));
     let font = theme::font_bold(11.5);
     let y = rect.center().y;
-    for (x, t) in [(COL_SEQ, "#"), (COL_TIME, "HEURE"), (COL_TAG, "CANAL"), (COL_MSG, "MESSAGE")] {
-        p.text(Pos2::new(rect.left() + x, y), Align2::LEFT_CENTER, t, font.clone(), theme::MUTED);
+    for (x, t) in [(COL_SEQ, "#"), (COL_TIME, tr("HEURE")), (COL_TAG, tr("CANAL")), (COL_MSG, "MESSAGE")] {
+        p.text(Pos2::new(rect.left() + x, y), Align2::LEFT_CENTER, t, font.clone(), theme::muted());
     }
-    p.text(Pos2::new(rect.right() - 10.0, y), Align2::RIGHT_CENTER, "T-LOCAL", font, alpha(theme::MUTED, 0.6));
+    p.text(Pos2::new(rect.right() - 10.0, y), Align2::RIGHT_CENTER, "T-LOCAL", font, alpha(theme::muted(), 0.6));
 }
 
 fn log_row(ui: &mut Ui, h: f32, i: usize, seq: usize, e: &EventLogEntry, newest: bool, needle: &str) {
@@ -273,9 +274,9 @@ fn log_row(ui: &mut Ui, h: f32, i: usize, seq: usize, e: &EventLogEntry, newest:
     // Background: alternating tint, hover, newest glow.
     if newest {
         let a = 0.10 + 0.06 * theme::pulse(time, 0.8);
-        theme::horizontal_gradient(&p, rect, alpha(theme::PRIMARY, a), alpha(theme::PRIMARY, 0.02));
-        p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, alpha(theme::PRIMARY, 0.35)));
-        p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, alpha(theme::PRIMARY, 0.35)));
+        theme::horizontal_gradient(&p, rect, alpha(theme::primary(), a), alpha(theme::primary(), 0.02));
+        p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, alpha(theme::primary(), 0.35)));
+        p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, alpha(theme::primary(), 0.35)));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
     } else if i % 2 == 1 {
         p.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(70, 140, 190, 14));
@@ -294,14 +295,14 @@ fn log_row(ui: &mut Ui, h: f32, i: usize, seq: usize, e: &EventLogEntry, newest:
         Align2::LEFT_CENTER,
         format!("{:04}", seq + 1),
         theme::font_mono(12.0),
-        alpha(theme::MUTED, 0.7),
+        alpha(theme::muted(), 0.7),
     );
     p.text(
         Pos2::new(rect.left() + COL_TIME, y),
         Align2::LEFT_CENTER,
         e.at.format("%H:%M:%S").to_string(),
         mono,
-        if newest { theme::TEXT_BRIGHT } else { theme::MUTED },
+        if newest { theme::text_bright() } else { theme::muted() },
     );
 
     // Kind tag: chamfered outline with the label.
@@ -319,7 +320,7 @@ fn log_row(ui: &mut Ui, h: f32, i: usize, seq: usize, e: &EventLogEntry, newest:
 
     // Message with search highlight.
     let msg_x = rect.left() + COL_MSG;
-    let base_color = if newest { theme::TEXT_BRIGHT } else { theme::TEXT };
+    let base_color = if newest { theme::text_bright() } else { theme::text() };
     let job = highlight_job(&e.message, needle, base_color);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let msg_w = galley.size().x;
@@ -331,15 +332,15 @@ fn log_row(ui: &mut Ui, h: f32, i: usize, seq: usize, e: &EventLogEntry, newest:
             p.rect_filled(
                 Rect::from_min_size(Pos2::new(msg_x + msg_w + 6.0, y - 7.0), Vec2::new(8.0, 14.0)),
                 0.0,
-                alpha(theme::PRIMARY, 0.85),
+                alpha(theme::primary(), 0.85),
             );
         }
         p.text(
             Pos2::new(rect.right() - 10.0, y),
             Align2::RIGHT_CENTER,
-            "› DERNIER",
+            tr("› DERNIER"),
             theme::font_bold(12.0),
-            theme::PRIMARY,
+            theme::primary(),
         );
     }
 }
@@ -356,8 +357,8 @@ fn highlight_job(msg: &str, needle: &str, color: Color32) -> LayoutJob {
     }
     let hl = TextFormat {
         font_id: font,
-        color: theme::BG_DEEP,
-        background: theme::ACCENT,
+        color: theme::bg_deep(),
+        background: theme::accent(),
         ..Default::default()
     };
     let mut pos = 0;
@@ -384,33 +385,33 @@ fn empty_state(ui: &mut Ui, headline: &str, sub: &str, height: f32) {
 
     // Radar rings + sweep.
     for (k, r) in [26.0f32, 44.0, 62.0].iter().enumerate() {
-        p.circle_stroke(c, *r, Stroke::new(1.0, alpha(theme::PRIMARY, 0.25 - k as f32 * 0.06)));
+        p.circle_stroke(c, *r, Stroke::new(1.0, alpha(theme::primary(), 0.25 - k as f32 * 0.06)));
     }
-    p.line_segment([c - Vec2::new(70.0, 0.0), c + Vec2::new(70.0, 0.0)], Stroke::new(1.0, alpha(theme::PRIMARY, 0.12)));
-    p.line_segment([c - Vec2::new(0.0, 70.0), c + Vec2::new(0.0, 70.0)], Stroke::new(1.0, alpha(theme::PRIMARY, 0.12)));
+    p.line_segment([c - Vec2::new(70.0, 0.0), c + Vec2::new(70.0, 0.0)], Stroke::new(1.0, alpha(theme::primary(), 0.12)));
+    p.line_segment([c - Vec2::new(0.0, 70.0), c + Vec2::new(0.0, 70.0)], Stroke::new(1.0, alpha(theme::primary(), 0.12)));
     let a = (time * 1.4) as f32;
     for k in 0..14 {
         let ak = a - k as f32 * 0.06;
         let dir = Vec2::new(ak.cos(), ak.sin());
-        p.line_segment([c, c + dir * 62.0], Stroke::new(2.0, alpha(theme::PRIMARY, 0.5 * (1.0 - k as f32 / 14.0))));
+        p.line_segment([c, c + dir * 62.0], Stroke::new(2.0, alpha(theme::primary(), 0.5 * (1.0 - k as f32 / 14.0))));
     }
-    p.circle_filled(c, 3.0, theme::PRIMARY);
+    p.circle_filled(c, 3.0, theme::primary());
 
     p.text(
         c + Vec2::new(0.0, 96.0),
         Align2::CENTER_CENTER,
         headline.to_uppercase(),
         theme::font_display(18.0),
-        theme::TEXT_BRIGHT,
+        theme::text_bright(),
     );
-    p.text(c + Vec2::new(0.0, 124.0), Align2::CENTER_CENTER, sub, theme::font_body(15.0), theme::MUTED);
+    p.text(c + Vec2::new(0.0, 124.0), Align2::CENTER_CENTER, sub, theme::font_body(15.0), theme::muted());
     let dots = ((time * 2.0) as usize) % 4;
     p.text(
         c + Vec2::new(0.0, 148.0),
         Align2::CENTER_CENTER,
         format!("SCAN{}", ".".repeat(dots)),
         theme::font_mono(13.0),
-        alpha(theme::PRIMARY, 0.7),
+        alpha(theme::primary(), 0.7),
     );
 }
 
@@ -427,12 +428,12 @@ fn filter_chip(ui: &mut Ui, label: &str, count: usize, color: Color32, on: bool)
     let hovered = resp.hovered();
     let pts = widgets::chamfer(rect, 7.0);
     let (fill, border, fg) = if on {
-        (alpha(color, if hovered { 0.24 } else { 0.14 }), color, theme::TEXT_BRIGHT)
+        (alpha(color, if hovered { 0.24 } else { 0.14 }), color, theme::text_bright())
     } else {
         (
-            if hovered { alpha(color, 0.08) } else { Color32::from_rgba_premultiplied(4, 10, 18, 160) },
-            if hovered { alpha(color, 0.6) } else { theme::LINE },
-            theme::MUTED,
+            if hovered { alpha(color, 0.08) } else { theme::dark(4, 10, 18, 160) },
+            if hovered { alpha(color, 0.6) } else { theme::line() },
+            theme::muted(),
         )
     };
     if on {
@@ -459,7 +460,7 @@ fn filter_chip(ui: &mut Ui, label: &str, count: usize, color: Color32, on: bool)
     p.galley_with_override_text_color(
         Pos2::new(sx + 5.0, rect.center().y - cnt.size().y / 2.0),
         cnt,
-        if on { color } else { alpha(theme::MUTED, 0.7) },
+        if on { color } else { alpha(theme::muted(), 0.7) },
     );
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -471,7 +472,7 @@ fn filter_chip(ui: &mut Ui, label: &str, count: usize, color: Color32, on: bool)
 fn distribution_bar(ui: &mut Ui, counts: &[usize; 6]) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 0.0, theme::OFF);
+    p.rect_filled(rect, 0.0, theme::off());
     let total: usize = counts.iter().sum();
     if total == 0 {
         return;
@@ -494,12 +495,12 @@ fn touch_chip(ui: &mut Ui, label: &str, count: usize, color: Color32, on: bool, 
     let hovered = resp.hovered();
     let pts = widgets::chamfer(rect, 8.0);
     let (fill, border, fg) = if on {
-        (alpha(color, if hovered { 0.24 } else { 0.14 }), color, theme::TEXT_BRIGHT)
+        (alpha(color, if hovered { 0.24 } else { 0.14 }), color, theme::text_bright())
     } else {
         (
-            if hovered { alpha(color, 0.08) } else { Color32::from_rgba_premultiplied(4, 10, 18, 160) },
-            if hovered { alpha(color, 0.6) } else { theme::LINE },
-            theme::MUTED,
+            if hovered { alpha(color, 0.08) } else { theme::dark(4, 10, 18, 160) },
+            if hovered { alpha(color, 0.6) } else { theme::line() },
+            theme::muted(),
         )
     };
     p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
@@ -523,7 +524,7 @@ fn touch_chip(ui: &mut Ui, label: &str, count: usize, color: Color32, on: bool, 
         Align2::RIGHT_CENTER,
         count.to_string(),
         theme::font_mono(15.0),
-        if on { color } else { alpha(theme::MUTED, 0.7) },
+        if on { color } else { alpha(theme::muted(), 0.7) },
     );
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -542,33 +543,33 @@ pub(crate) fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f3
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (r, _) = ui.allocate_exact_size(Vec2::new(16.0, 22.0), Sense::hover());
                 let c = r.center() - Vec2::new(1.5, 1.5);
-                ui.painter().circle_stroke(c, 5.0, Stroke::new(1.5, theme::PRIMARY));
-                ui.painter().line_segment([c + Vec2::splat(3.6), c + Vec2::splat(7.5)], Stroke::new(2.0, theme::PRIMARY));
+                ui.painter().circle_stroke(c, 5.0, Stroke::new(1.5, theme::primary()));
+                ui.painter().line_segment([c + Vec2::splat(3.6), c + Vec2::splat(7.5)], Stroke::new(2.0, theme::primary()));
                 ui.label(
-                    RichText::new("RECHERCHE")
+                    RichText::new(tr("RECHERCHE"))
                         .font(theme::font_bold(12.0))
-                        .color(theme::PRIMARY)
+                        .color(theme::primary())
                         .extra_letter_spacing(1.2),
                 );
                 let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-                ui.painter().rect_filled(r, 0.0, theme::LINE_BRIGHT);
+                ui.painter().rect_filled(r, 0.0, theme::line_bright());
                 let resp = ui.add(
                     egui::TextEdit::singleline(text)
                         .frame(egui::Frame::NONE)
                         .margin(Margin::symmetric(4, 2))
                         .font(theme::font_mono(14.0))
-                        .text_color(theme::TEXT_BRIGHT)
-                        .hint_text(RichText::new(hint).color(alpha(theme::MUTED, 0.7)))
+                        .text_color(theme::text_bright())
+                        .hint_text(RichText::new(hint).color(alpha(theme::muted(), 0.7)))
                         .desired_width(ui.available_width() - 24.0),
                 );
                 if !text.is_empty() {
                     let (r, cr) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                    let col = if cr.hovered() { theme::BAD } else { theme::MUTED };
+                    let col = if cr.hovered() { theme::bad() } else { theme::muted() };
                     let c = r.center();
                     let d = 4.5;
                     ui.painter().line_segment([c - Vec2::splat(d), c + Vec2::splat(d)], Stroke::new(1.6, col));
                     ui.painter().line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], Stroke::new(1.6, col));
-                    if cr.on_hover_text("Effacer la recherche").clicked() {
+                    if cr.on_hover_text(tr("Effacer la recherche")).clicked() {
                         text.clear();
                     }
                 }
@@ -579,15 +580,15 @@ pub(crate) fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f3
     let focused = inner.inner.has_focus();
     let rect = inner.response.rect;
     let pts = widgets::chamfer(rect, 8.0);
-    let border = if focused { theme::PRIMARY } else { theme::LINE_BRIGHT };
+    let border = if focused { theme::primary() } else { theme::line_bright() };
     let mut shapes = vec![
-        Shape::convex_polygon(pts.clone(), Color32::from_rgba_premultiplied(3, 9, 16, 220), Stroke::NONE),
+        Shape::convex_polygon(pts.clone(), theme::dark(3, 9, 16, 220), Stroke::NONE),
         Shape::closed_line(pts.clone(), Stroke::new(1.0, border)),
-        Shape::line_segment([pts[5], pts[0]], Stroke::new(2.0, theme::PRIMARY)),
-        Shape::line_segment([pts[2], pts[3]], Stroke::new(2.0, theme::PRIMARY)),
+        Shape::line_segment([pts[5], pts[0]], Stroke::new(2.0, theme::primary())),
+        Shape::line_segment([pts[2], pts[3]], Stroke::new(2.0, theme::primary())),
     ];
     if focused {
-        shapes.insert(1, Shape::closed_line(pts, Stroke::new(5.0, alpha(theme::PRIMARY, 0.12))));
+        shapes.insert(1, Shape::closed_line(pts, Stroke::new(5.0, alpha(theme::primary(), 0.12))));
     }
     ui.painter().set(bg, Shape::Vec(shapes));
     inner.inner
@@ -596,7 +597,7 @@ pub(crate) fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f3
 /// Sliding HUD switch with a label; returns the response of the whole control.
 pub(crate) fn toggle_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let font = theme::font_bold(14.0);
-    let galley = ui.painter().layout_no_wrap(label.to_uppercase(), font, theme::TEXT);
+    let galley = ui.painter().layout_no_wrap(label.to_uppercase(), font, theme::text());
     let track = Vec2::new(40.0, 20.0);
     let size = Vec2::new(track.x + 10.0 + galley.size().x, track.y.max(galley.size().y) + 4.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
@@ -605,19 +606,19 @@ pub(crate) fn toggle_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response
         resp.mark_changed();
     }
     let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
-    let color = theme::PRIMARY;
+    let color = theme::primary();
     let p = ui.painter();
     let tr = Rect::from_min_size(Pos2::new(rect.left(), rect.center().y - track.y / 2.0), track);
     let pts = widgets::chamfer(tr, 6.0);
-    let fill = Color32::from_rgba_premultiplied(3, 9, 16, 220).lerp_to_gamma(alpha(color, 0.25), t);
+    let fill = theme::dark(3, 9, 16, 220).lerp_to_gamma(alpha(color, 0.25), t);
     p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
-    let border = if resp.hovered() { color } else { theme::LINE_BRIGHT.lerp_to_gamma(color, t) };
+    let border = if resp.hovered() { color } else { theme::line_bright().lerp_to_gamma(color, t) };
     p.add(Shape::closed_line(pts, Stroke::new(1.0, border)));
     // Knob.
     let kw = 16.0;
     let kx = tr.left() + 3.0 + (tr.width() - kw - 6.0) * t;
     let knob = Rect::from_min_size(Pos2::new(kx, tr.top() + 3.0), Vec2::new(kw, tr.height() - 6.0));
-    let kc = theme::MUTED.lerp_to_gamma(color, t);
+    let kc = theme::muted().lerp_to_gamma(color, t);
     if t > 0.01 {
         p.rect_filled(knob.expand(3.0), 0.0, alpha(color, 0.18 * t));
     }
@@ -627,10 +628,10 @@ pub(crate) fn toggle_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response
         let x = knob.center().x + dx;
         p.line_segment(
             [Pos2::new(x, knob.top() + 4.0), Pos2::new(x, knob.bottom() - 4.0)],
-            Stroke::new(1.0, alpha(theme::BG_DEEP, 0.7)),
+            Stroke::new(1.0, alpha(theme::bg_deep(), 0.7)),
         );
     }
-    let text_color = if *on { theme::TEXT_BRIGHT } else { theme::MUTED };
+    let text_color = if *on { theme::text_bright() } else { theme::muted() };
     p.galley_with_override_text_color(
         Pos2::new(tr.right() + 10.0, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -665,7 +666,7 @@ pub(crate) fn touch_button(ui: &mut Ui, text: &str, color: Color32, min: Vec2) -
         0.0,
         alpha(color, 0.8),
     );
-    let text_color = if hovered { theme::TEXT_BRIGHT } else { color };
+    let text_color = if hovered { theme::text_bright() } else { color };
     p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, text_color);
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -691,6 +692,6 @@ pub(crate) fn scan_loader(ui: &mut Ui, width: f32, color: Color32) {
             Pos2::new(x + 10.0, rect.top()),
             Pos2::new(x + 6.0, rect.bottom()),
         ];
-        p.add(Shape::convex_polygon(pts, theme::OFF.lerp_to_gamma(color, a), Stroke::NONE));
+        p.add(Shape::convex_polygon(pts, theme::off().lerp_to_gamma(color, a), Stroke::NONE));
     }
 }

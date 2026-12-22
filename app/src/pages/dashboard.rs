@@ -1,6 +1,7 @@
 //! "Tableau de bord": cockpit overview — hero radial gauges, economy, character, vehicle,
 //! position path, tracked contract and a mini event feed.
 
+use sc_core::i18n::tr;
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use sc_core::{EventKind, History, TelemetryState};
 
@@ -15,7 +16,7 @@ const GAP: f32 = 12.0;
 pub fn show(ui: &mut Ui, s: &TelemetryState) {
     let time = ui.input(|i| i.time);
     if s.latest.is_none() {
-        widgets::placeholder(ui, "En attente de données… Vérifiez la connexion dans Paramètres.");
+        widgets::placeholder(ui, tr("En attente de données… Vérifiez la connexion dans Paramètres."));
     }
 
     if widgets::is_wide(ui) {
@@ -82,11 +83,6 @@ impl Slot {
     /// A slot that does not stretch (for panels stacked above the last one of a column).
     pub(crate) fn loose(ui: &Ui) -> Self {
         Slot { top: ui.cursor().top(), target: 0.0, natural: 0.0, fixed: false }
-    }
-
-    /// A loose slot of the wide layout: touch-size controls, no stretching.
-    pub(crate) fn loose_touch(ui: &Ui) -> Self {
-        Slot { fixed: true, ..Self::loose(ui) }
     }
 
     /// True in the wide layout, where the slot height is fixed by the screen.
@@ -165,7 +161,7 @@ pub(crate) fn history_plot_h(
         ui.label(
             RichText::new(title.to_uppercase())
                 .font(theme::font_bold(12.5))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(0.8),
         );
         if let Some(v) = h.last() {
@@ -189,7 +185,7 @@ pub(crate) fn history_plot_h(
         .set_margin_fraction(Vec2::new(0.0, 0.12))
         .x_axis_formatter(|m, _| fmt::fmt_secs(m.value))
         .y_axis_min_width(36.0)
-        .cursor_color(alpha(theme::PRIMARY, 0.5))
+        .cursor_color(alpha(theme::primary(), 0.5))
         .label_formatter(move |pos| {
             let p = match pos {
                 egui_plot::HoverPosition::NearDataPoint { position, .. } => *position,
@@ -206,8 +202,8 @@ pub(crate) fn history_plot_h(
     ui.painter().set(
         bg,
         Shape::Vec(vec![
-            Shape::rect_filled(rect, 0.0, Color32::from_rgba_premultiplied(2, 8, 14, 140)),
-            Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, alpha(theme::LINE, 0.6)), egui::StrokeKind::Inside),
+            Shape::rect_filled(rect, 0.0, theme::dark(2, 8, 14, 140)),
+            Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, alpha(theme::line(), 0.6)), egui::StrokeKind::Inside),
         ]),
     );
 }
@@ -261,7 +257,7 @@ fn caption(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text.to_uppercase())
             .font(theme::font_bold(12.0))
-            .color(theme::MUTED)
+            .color(theme::muted())
             .extra_letter_spacing(1.0),
     );
 }
@@ -297,14 +293,14 @@ fn hud_arc(ui: &mut Ui, ratio: Option<f32>, value: &str, unit: &str, label: &str
             })
             .collect()
     };
-    let col = if ratio.is_some() { color } else { theme::MUTED };
+    let col = if ratio.is_some() { color } else { theme::muted() };
     // Faint disc + outer ring with ticks.
     p.circle_filled(c, r + 14.0, alpha(col, 0.035));
-    p.add(Shape::line(arc(a0, a0 + sweep, r + 10.0), Stroke::new(1.0, theme::LINE)));
+    p.add(Shape::line(arc(a0, a0 + sweep, r + 10.0), Stroke::new(1.0, theme::line())));
     for i in 0..=20 {
         let a = (a0 + sweep * i as f32 / 20.0).to_radians();
         let dir = Vec2::new(a.cos(), a.sin());
-        let (len, st) = if i % 5 == 0 { (6.0, theme::LINE_BRIGHT) } else { (3.0, theme::LINE) };
+        let (len, st) = if i % 5 == 0 { (6.0, theme::line_bright()) } else { (3.0, theme::line()) };
         p.line_segment([c + dir * (r + 10.0), c + dir * (r + 10.0 + len)], Stroke::new(1.0, st));
     }
     // Segmented track.
@@ -316,7 +312,7 @@ fn hud_arc(ui: &mut Ui, ratio: Option<f32>, value: &str, unit: &str, label: &str
         let to = a0 + (i + 1) as f32 * seg_sweep - 0.9;
         let f = (filled - i as f32).clamp(0.0, 1.0);
         let pts = arc(from, to, r);
-        p.add(Shape::line(pts.clone(), Stroke::new(8.0, theme::OFF)));
+        p.add(Shape::line(pts.clone(), Stroke::new(8.0, theme::off())));
         if f > 0.0 {
             p.add(Shape::line(pts.clone(), Stroke::new(16.0, alpha(col, 0.10 * f))));
             p.add(Shape::line(pts, Stroke::new(8.0, alpha(col, 0.35 + 0.65 * f))));
@@ -326,15 +322,15 @@ fn hud_arc(ui: &mut Ui, ratio: Option<f32>, value: &str, unit: &str, label: &str
         let a = (a0 + sweep * rt.clamp(0.0, 1.0)).to_radians();
         let tip = c + Vec2::new(a.cos(), a.sin()) * r;
         p.circle_filled(tip, 6.0, alpha(col, 0.25));
-        p.circle_filled(tip, 3.0, theme::TEXT_BRIGHT);
+        p.circle_filled(tip, 3.0, theme::text_bright());
     }
     // Inner dashed ring.
     for i in 0..48 {
         let a = (i as f32 * 7.5).to_radians();
         let dir = Vec2::new(a.cos(), a.sin());
-        p.line_segment([c + dir * (r - 11.0), c + dir * (r - 13.5)], Stroke::new(1.0, alpha(theme::PRIMARY, 0.22)));
+        p.line_segment([c + dir * (r - 11.0), c + dir * (r - 13.5)], Stroke::new(1.0, alpha(theme::primary(), 0.22)));
     }
-    let vc = if ratio.is_some() { theme::TEXT_BRIGHT } else { theme::MUTED };
+    let vc = if ratio.is_some() { theme::text_bright() } else { theme::muted() };
     p.text(c - Vec2::new(0.0, size * 0.03), Align2::CENTER_CENTER, value, theme::font_mono(size * 0.2), vc);
     if !unit.is_empty() && ratio.is_some() {
         p.text(c + Vec2::new(0.0, size * 0.11), Align2::CENTER_CENTER, unit, theme::font_mono(size * 0.075), col);
@@ -346,10 +342,10 @@ fn hud_arc(ui: &mut Ui, ratio: Option<f32>, value: &str, unit: &str, label: &str
         Align2::CENTER_CENTER,
         label.to_uppercase(),
         theme::font_bold(size * 0.095),
-        theme::TEXT,
+        theme::text(),
     );
     if !sub.is_empty() {
-        p.text(Pos2::new(c.x, ly + size * 0.1), Align2::CENTER_CENTER, sub, theme::font_mono(size * 0.07), theme::MUTED);
+        p.text(Pos2::new(c.x, ly + size * 0.1), Align2::CENTER_CENTER, sub, theme::font_mono(size * 0.07), theme::muted());
     }
 }
 
@@ -357,16 +353,16 @@ fn hud_arc(ui: &mut Ui, ratio: Option<f32>, value: &str, unit: &str, label: &str
 fn sparkline(ui: &mut Ui, h: &History, color: Color32, height: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 0.0, Color32::from_rgba_premultiplied(2, 8, 14, 120));
+    p.rect_filled(rect, 0.0, theme::dark(2, 8, 14, 120));
     // Faint horizontal guides.
     for k in 1..4 {
         let y = rect.top() + rect.height() * k as f32 / 4.0;
-        p.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(1.0, alpha(theme::LINE, 0.45)));
+        p.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(1.0, alpha(theme::line(), 0.45)));
     }
-    p.rect_stroke(rect, 0.0, Stroke::new(1.0, alpha(theme::LINE, 0.7)), egui::StrokeKind::Inside);
+    p.rect_stroke(rect, 0.0, Stroke::new(1.0, alpha(theme::line(), 0.7)), egui::StrokeKind::Inside);
     let pts = h.as_vec();
     if pts.len() < 2 {
-        p.text(rect.center(), Align2::CENTER_CENTER, "PAS DE DONNÉES", theme::font_bold(11.0), theme::MUTED);
+        p.text(rect.center(), Align2::CENTER_CENTER, tr("PAS DE DONNÉES"), theme::font_bold(11.0), theme::muted());
         return;
     }
     let (x0, x1) = (pts[0][0], pts[pts.len() - 1][0]);
@@ -402,7 +398,7 @@ fn sparkline(ui: &mut Ui, h: &History, color: Color32, height: f32) {
     p.add(Shape::line(line.clone(), Stroke::new(1.6, color)));
     if let Some(last) = line.last() {
         p.circle_filled(*last, 4.5, alpha(color, 0.3));
-        p.circle_filled(*last, 2.2, theme::TEXT_BRIGHT);
+        p.circle_filled(*last, 2.2, theme::text_bright());
     }
 }
 
@@ -433,12 +429,12 @@ fn mini_readout(ui: &mut Ui, label: &str, value: &str, color: Color32) {
 
 fn kind_style(k: EventKind) -> (&'static str, Color32) {
     match k {
-        EventKind::Game => ("JEU", theme::BAD),
-        EventKind::Location => ("LIEU", theme::PRIMARY),
-        EventKind::Vehicle => ("VÉHIC", theme::SHIELD),
-        EventKind::Economy => ("ÉCO", theme::ACCENT),
-        EventKind::Vitals => ("SANTÉ", theme::GOOD),
-        EventKind::System => ("SYS", theme::MUTED),
+        EventKind::Game => (tr("JEU"), theme::bad()),
+        EventKind::Location => (tr("LIEU"), theme::primary()),
+        EventKind::Vehicle => (tr("VÉHIC"), theme::shield()),
+        EventKind::Economy => (tr("ÉCO"), theme::accent()),
+        EventKind::Vitals => (tr("SANTÉ"), theme::good()),
+        EventKind::System => ("SYS", theme::muted()),
     }
 }
 
@@ -448,26 +444,26 @@ fn telemetry_strip(ui: &mut Ui, s: &TelemetryState) {
     let env = data::actor(s).and_then(|a| a.environment.as_ref());
     let dash = || "—".to_string();
     let cells: [(&str, String, Color32); 6] = [
-        ("Cap", ins.map(|i| format!("{:03.0}°", i.heading)).unwrap_or_else(dash), theme::PRIMARY),
+        (tr("Cap"), ins.map(|i| format!("{:03.0}°", i.heading)).unwrap_or_else(dash), theme::primary()),
         (
             "Altitude",
             ins.and_then(|i| i.altitude).map(|a| fmt::fmt_distance(a as f64)).unwrap_or_else(dash),
-            theme::PRIMARY,
+            theme::primary(),
         ),
-        ("V. verticale", ins.map(|i| format!("{:+.0} m/s", i.vertical_speed_indicator)).unwrap_or_else(dash), theme::PRIMARY),
+        (tr("V. verticale"), ins.map(|i| format!("{:+.0} m/s", i.vertical_speed_indicator)).unwrap_or_else(dash), theme::primary()),
         (
-            "G-mètre",
+            tr("G-mètre"),
             ins.and_then(|i| i.g_meter.as_ref()).map(|g| format!("{:.1} G", g.current)).unwrap_or_else(dash),
-            theme::ACCENT,
+            theme::accent(),
         ),
-        ("Temp. ext.", env.map(|e| format!("{:.0} °C", e.external_temperature)).unwrap_or_else(dash), theme::TEXT_BRIGHT),
+        (tr("Temp. ext."), env.map(|e| format!("{:.0} °C", e.external_temperature)).unwrap_or_else(dash), theme::text_bright()),
         (
-            "Atmosphère",
-            env.map(|e| if e.breathable_atmosphere { "RESPIRABLE" } else { "TOXIQUE" }.to_string()).unwrap_or_else(dash),
+            tr("Atmosphère"),
+            env.map(|e| if e.breathable_atmosphere { tr("RESPIRABLE") } else { tr("TOXIQUE") }.to_string()).unwrap_or_else(dash),
             match env.map(|e| e.breathable_atmosphere) {
-                Some(true) => theme::GOOD,
-                Some(false) => theme::WARN,
-                None => theme::MUTED,
+                Some(true) => theme::good(),
+                Some(false) => theme::warn(),
+                None => theme::muted(),
             },
         ),
     ];
@@ -476,15 +472,15 @@ fn telemetry_strip(ui: &mut Ui, s: &TelemetryState) {
     for chunk in cells.chunks(per_row) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 0.0, Color32::from_rgba_premultiplied(4, 12, 22, 150));
-        p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, alpha(theme::PRIMARY, 0.35)));
+        p.rect_filled(rect, 0.0, theme::dark(4, 12, 22, 150));
+        p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, alpha(theme::primary(), 0.35)));
         let cw = rect.width() / chunk.len() as f32;
         for (k, (label, value, color)) in chunk.iter().enumerate() {
             let x = rect.left() + k as f32 * cw;
             if k > 0 {
                 p.line_segment(
                     [Pos2::new(x, rect.top() + 8.0), Pos2::new(x, rect.bottom() - 8.0)],
-                    Stroke::new(1.0, theme::LINE),
+                    Stroke::new(1.0, theme::line()),
                 );
             }
             p.text(
@@ -492,9 +488,9 @@ fn telemetry_strip(ui: &mut Ui, s: &TelemetryState) {
                 Align2::LEFT_CENTER,
                 label.to_uppercase(),
                 theme::font_bold(11.5),
-                theme::MUTED,
+                theme::muted(),
             );
-            let vc = if value == "—" { theme::MUTED } else { *color };
+            let vc = if value == "—" { theme::muted() } else { *color };
             p.text(Pos2::new(x + 12.0, rect.top() + 30.0), Align2::LEFT_CENTER, value, theme::font_mono(16.0), vc);
         }
     }
@@ -506,7 +502,7 @@ type ArcCell = Box<dyn Fn(&mut Ui)>;
 // ============================================================ panels
 
 fn hero_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
-    widgets::panel(ui, "Télémétrie principale", "HUD-01", |ui| {
+    widgets::panel(ui, tr("Télémétrie principale"), "HUD-01", |ui| {
         let vitals = data::actor(s).and_then(|a| a.vitals.as_ref());
         let veh = data::vehicle(s);
         let gauge_ratio = |g: Option<&sc_proto::Gauge>| g.filter(|g| g.max > 0.0).map(|g| (g.current / g.max).clamp(0.0, 1.0));
@@ -522,15 +518,15 @@ fn hero_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
         let bpm = vitals.map(|v| format!("{:.0} BPM", v.heart_rate)).unwrap_or_default();
         items.push(Box::new(move |ui| {
             let v = hr.map(|r| format!("{:.0}", r * 100.0)).unwrap_or_else(|| "—".into());
-            hud_arc(ui, hr, &v, "%", "Santé", &bpm, hr.map(theme::ratio_color).unwrap_or(theme::MUTED), size);
+            hud_arc(ui, hr, &v, "%", tr("Santé"), &bpm, hr.map(theme::ratio_color).unwrap_or(theme::muted()), size);
         }));
         // Oxygène
         let ox = gauge_ratio(vitals.and_then(|v| v.oxygen.as_ref()));
         let press = vitals.map(|v| format!("{:.2} atm", v.pressure)).unwrap_or_default();
         items.push(Box::new(move |ui| {
             let v = ox.map(|r| format!("{:.0}", r * 100.0)).unwrap_or_else(|| "—".into());
-            let c = ox.map(|r| if r < 0.5 { theme::ratio_color(r) } else { theme::PRIMARY }).unwrap_or(theme::MUTED);
-            hud_arc(ui, ox, &v, "%", "Oxygène", &press, c, size);
+            let c = ox.map(|r| if r < 0.5 { theme::ratio_color(r) } else { theme::primary() }).unwrap_or(theme::muted());
+            hud_arc(ui, ox, &v, "%", tr("Oxygène"), &press, c, size);
         }));
         // Vitesse
         let speed = data::instruments(s).map(|i| i.speed);
@@ -541,24 +537,24 @@ fn hero_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
         items.push(Box::new(move |ui| {
             let (v, u) = speed.map(speed_parts).unwrap_or(("—".into(), ""));
             let ratio = speed.map(|sp| if quantum { 1.0 } else { (sp.abs() / 1250.0).clamp(0.0, 1.0) });
-            let c = if quantum { theme::VIOLET } else { theme::PRIMARY };
-            let sub = if quantum { "QUANTIQUE".to_string() } else { alt.clone().unwrap_or_default() };
-            hud_arc(ui, ratio, &v, u, "Vitesse", &sub, c, size);
+            let c = if quantum { theme::violet() } else { theme::primary() };
+            let sub = if quantum { tr("QUANTIQUE").to_string() } else { alt.clone().unwrap_or_default() };
+            hud_arc(ui, ratio, &v, u, tr("Vitesse"), &sub, c, size);
         }));
         // Boucliers
         let sh = veh.and_then(|v| v.shields.as_ref()).map(|s| s.level);
         let faces = veh.and_then(|v| v.shields.as_ref()).map(|s| format!("{} FACES", s.faces.len())).unwrap_or_default();
         items.push(Box::new(move |ui| {
             let v = sh.map(|r| format!("{:.0}", r * 100.0)).unwrap_or_else(|| "—".into());
-            let c = sh.map(|r| if r < 0.35 { theme::ratio_color(r) } else { theme::SHIELD }).unwrap_or(theme::MUTED);
-            hud_arc(ui, sh, &v, "%", "Boucliers", &faces, c, size);
+            let c = sh.map(|r| if r < 0.35 { theme::ratio_color(r) } else { theme::shield() }).unwrap_or(theme::muted());
+            hud_arc(ui, sh, &v, "%", tr("Boucliers"), &faces, c, size);
         }));
         // Coque
         let hull = veh.and_then(|v| v.health);
         let fuel = data::instruments(s).map(|i| format!("H2 {:.0} %", i.hydrogen_fuel * 100.0)).unwrap_or_default();
         items.push(Box::new(move |ui| {
             let v = hull.map(|r| format!("{:.0}", r * 100.0)).unwrap_or_else(|| "—".into());
-            hud_arc(ui, hull, &v, "%", "Coque", &fuel, hull.map(theme::ratio_color).unwrap_or(theme::MUTED), size);
+            hud_arc(ui, hull, &v, "%", tr("Coque"), &fuel, hull.map(theme::ratio_color).unwrap_or(theme::muted()), size);
         }));
 
         for chunk in items.chunks(per_row) {
@@ -580,30 +576,30 @@ fn hero_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
 }
 
 fn economy_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot, time: f64) {
-    widgets::panel_tinted(ui, "Économie", "ECO-03", theme::ACCENT, |ui| {
+    widgets::panel_tinted(ui, tr("Économie"), "ECO-03", theme::accent(), |ui| {
         let ses = &s.session;
         let st = data::actor_state(s);
-        caption(ui, "Solde du compte");
+        caption(ui, tr("Solde du compte"));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let bal = st.map(|a| fmt::group_digits(a.uec_balance)).unwrap_or_else(|| "—".into());
-            ui.label(RichText::new(bal).font(theme::font_mono(34.0)).color(theme::ACCENT));
-            ui.label(RichText::new("aUEC").font(theme::font_bold(15.0)).color(alpha(theme::ACCENT, 0.7)));
+            ui.label(RichText::new(bal).font(theme::font_mono(34.0)).color(theme::accent()));
+            ui.label(RichText::new("aUEC").font(theme::font_bold(15.0)).color(alpha(theme::accent(), 0.7)));
         });
         ui.add_space(4.0);
         ui.columns(2, |c| {
-            let col = if ses.uec_delta >= 0 { theme::GOOD } else { theme::BAD };
-            mini_readout(&mut c[0], "Gain de session", &fmt::fmt_uec_signed(ses.uec_delta), col);
-            mini_readout(&mut c[1], "aUEC / h", &fmt::group_digits(ses.uec_per_hour.round() as i64), theme::TEXT_BRIGHT);
+            let col = if ses.uec_delta >= 0 { theme::good() } else { theme::bad() };
+            mini_readout(&mut c[0], tr("Gain de session"), &fmt::fmt_uec_signed(ses.uec_delta), col);
+            mini_readout(&mut c[1], "aUEC / h", &fmt::group_digits(ses.uec_per_hour.round() as i64), theme::text_bright());
         });
         ui.add_space(6.0);
-        sparkline(ui, &s.uec, theme::ACCENT, 56.0);
+        sparkline(ui, &s.uec, theme::accent(), 56.0);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             match st.map(|a| a.crime_stat) {
-                Some(0) => widgets::badge(ui, "CrimeStat 0 · Citoyen en règle", theme::GOOD),
-                Some(n) => pulsing_pill(ui, &format!("CrimeStat {n}"), theme::BAD, time),
-                None => widgets::badge(ui, "CrimeStat —", theme::MUTED),
+                Some(0) => widgets::badge(ui, tr("CrimeStat 0 · Citoyen en règle"), theme::good()),
+                Some(n) => pulsing_pill(ui, &format!("CrimeStat {n}"), theme::bad(), time),
+                None => widgets::badge(ui, "CrimeStat —", theme::muted()),
             }
         });
         slot.fill(ui);
@@ -611,40 +607,40 @@ fn economy_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot, time: f64) {
 }
 
 fn character_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
-    widgets::panel(ui, "Personnage", "BIO-02", |ui| {
+    widgets::panel(ui, tr("Personnage"), "BIO-02", |ui| {
         let st = data::actor_state(s);
-        let name = st.map(|a| a.player_name.as_str()).filter(|n| !n.is_empty()).unwrap_or("Pilote inconnu");
-        ui.label(RichText::new(name.to_uppercase()).font(theme::font_display(15.0)).color(theme::ACCENT).extra_letter_spacing(1.0));
+        let name = st.map(|a| a.player_name.as_str()).filter(|n| !n.is_empty()).unwrap_or(tr("Pilote inconnu"));
+        ui.label(RichText::new(name.to_uppercase()).font(theme::font_display(15.0)).color(theme::accent()).extra_letter_spacing(1.0));
         ui.add_space(2.0);
         let Some(v) = data::actor(s).and_then(|a| a.vitals.as_ref()) else {
-            widgets::placeholder(ui, "Aucun personnage");
+            widgets::placeholder(ui, tr("Aucun personnage"));
             slot.fill(ui);
             return;
         };
-        widgets::proto_gauge(ui, "Santé", v.health.as_ref(), "", Tone::HighGood);
-        widgets::proto_gauge(ui, "Oxygène", v.oxygen.as_ref(), "", Tone::HighGood);
-        widgets::proto_gauge(ui, "Faim", v.hunger.as_ref(), "", Tone::HighGood);
-        widgets::proto_gauge(ui, "Soif", v.thirst.as_ref(), "", Tone::HighGood);
+        widgets::proto_gauge(ui, tr("Santé"), v.health.as_ref(), "", Tone::HighGood);
+        widgets::proto_gauge(ui, tr("Oxygène"), v.oxygen.as_ref(), "", Tone::HighGood);
+        widgets::proto_gauge(ui, tr("Faim"), v.hunger.as_ref(), "", Tone::HighGood);
+        widgets::proto_gauge(ui, tr("Soif"), v.thirst.as_ref(), "", Tone::HighGood);
         ui.add_space(2.0);
         ui.columns(3, |c| {
-            mini_readout(&mut c[0], "Pouls", &format!("{:.0} bpm", v.heart_rate), theme::TEXT_BRIGHT);
+            mini_readout(&mut c[0], tr("Pouls"), &format!("{:.0} bpm", v.heart_rate), theme::text_bright());
             let temp = v.body_temperature.as_ref().map(|g| format!("{:.1} °C", g.current)).unwrap_or_else(|| "—".into());
-            mini_readout(&mut c[1], "Temp.", &temp, theme::TEXT_BRIGHT);
-            mini_readout(&mut c[2], "Gravité", &format!("{:.2} G", v.gravity), theme::TEXT_BRIGHT);
+            mini_readout(&mut c[1], "Temp.", &temp, theme::text_bright());
+            mini_readout(&mut c[2], tr("Gravité"), &format!("{:.2} G", v.gravity), theme::text_bright());
         });
         if let Some(st) = st {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                widgets::pill(ui, fmt::label_locomotion(st.locomotion), theme::PRIMARY);
+                widgets::pill(ui, fmt::label_locomotion(st.locomotion), theme::primary());
                 let role = fmt::label_crew_role(st.crew_role);
                 if role != "—" {
-                    widgets::badge(ui, role, theme::ACCENT);
+                    widgets::badge(ui, role, theme::accent());
                 }
                 if let Some(m) = st.operator_mode {
-                    widgets::badge(ui, fmt::label_operator_mode(m), theme::VIOLET);
+                    widgets::badge(ui, fmt::label_operator_mode(m), theme::violet());
                 }
                 if !st.seat_name.is_empty() {
-                    widgets::badge(ui, &st.seat_name, theme::MUTED);
+                    widgets::badge(ui, &st.seat_name, theme::muted());
                 }
                 let (intox, ic) = fmt::label_intoxication(v.intoxication_level);
                 if v.intoxication_level > 0 {
@@ -654,50 +650,50 @@ fn character_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            caption(ui, "Pouls · historique");
+            caption(ui, tr("Pouls · historique"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{:.0} bpm", v.heart_rate)).font(theme::font_mono(14.0)).color(theme::BAD));
+                ui.label(RichText::new(format!("{:.0} bpm", v.heart_rate)).font(theme::font_mono(14.0)).color(theme::bad()));
             });
         });
-        slot.fill_with(ui, 40.0, |ui, h| sparkline(ui, &s.heart_rate, theme::BAD, h));
+        slot.fill_with(ui, 40.0, |ui, h| sparkline(ui, &s.heart_rate, theme::bad(), h));
     });
 }
 
 fn vehicle_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot, time: f64) {
-    widgets::panel_tinted(ui, "Vaisseau", "NAV-04", theme::SHIELD, |ui| {
+    widgets::panel_tinted(ui, tr("Vaisseau"), "NAV-04", theme::shield(), |ui| {
         let Some(v) = data::vehicle(s) else {
-            ui.label(RichText::new("AUCUN VÉHICULE").font(theme::font_display(15.0)).color(theme::MUTED).extra_letter_spacing(1.0));
-            widgets::placeholder(ui, "Pas dans un véhicule");
+            ui.label(RichText::new(tr("AUCUN VÉHICULE")).font(theme::font_display(15.0)).color(theme::muted()).extra_letter_spacing(1.0));
+            widgets::placeholder(ui, tr("Pas dans un véhicule"));
             if let Some(last) = s.session.vehicles_used.last() {
                 ui.horizontal(|ui| {
-                    caption(ui, "Dernier véhicule");
-                    ui.label(RichText::new(last).font(theme::font_bold(14.5)).color(theme::TEXT));
+                    caption(ui, tr("Dernier véhicule"));
+                    ui.label(RichText::new(last).font(theme::font_bold(14.5)).color(theme::text()));
                 });
             }
             ui.add_space(4.0);
-            caption(ui, "Vitesse · historique");
-            slot.fill_with(ui, 48.0, |ui, h| sparkline(ui, &s.speed, theme::PRIMARY, h));
+            caption(ui, tr("Vitesse · historique"));
+            slot.fill_with(ui, 48.0, |ui, h| sparkline(ui, &s.speed, theme::primary(), h));
             return;
         };
         let name = if v.name.is_empty() { &v.class_name } else { &v.name };
-        ui.label(RichText::new(name.to_uppercase()).font(theme::font_display(15.0)).color(theme::TEXT_BRIGHT).extra_letter_spacing(1.0));
+        ui.label(RichText::new(name.to_uppercase()).font(theme::font_display(15.0)).color(theme::text_bright()).extra_letter_spacing(1.0));
         if !v.manufacturer.is_empty() {
-            ui.label(RichText::new(v.manufacturer.to_uppercase()).font(theme::font_bold(12.5)).color(theme::MUTED).extra_letter_spacing(1.2));
+            ui.label(RichText::new(v.manufacturer.to_uppercase()).font(theme::font_bold(12.5)).color(theme::muted()).extra_letter_spacing(1.2));
         }
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             if let Some(m) = &v.master_mode {
                 let label = fmt::label_master_mode(m.mode);
                 if m.spooled {
-                    widgets::pill(ui, label, theme::ACCENT);
+                    widgets::pill(ui, label, theme::accent());
                 } else {
-                    pulsing_pill(ui, &format!("{label} · spool"), theme::WARN, time);
+                    pulsing_pill(ui, &format!("{label} · spool"), theme::warn(), time);
                 }
             }
             if let Some(q) = &v.quantum_travel {
                 let c = fmt::quantum_color(q.state);
                 if q.state == sc_proto::QuantumTravelState::Traveling as i32 {
-                    pulsing_pill(ui, fmt::label_quantum(q.state), theme::VIOLET, time);
+                    pulsing_pill(ui, fmt::label_quantum(q.state), theme::violet(), time);
                 } else {
                     widgets::badge(ui, &format!("QT · {}", fmt::label_quantum(q.state)), c);
                 }
@@ -707,7 +703,7 @@ fn vehicle_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot, time: f64) {
             if let Some(dest) = &q.destination {
                 ui.horizontal(|ui| {
                     caption(ui, "Destination");
-                    ui.label(RichText::new(data::location_name(dest)).font(theme::font_bold(14.5)).color(theme::VIOLET));
+                    ui.label(RichText::new(data::location_name(dest)).font(theme::font_bold(14.5)).color(theme::violet()));
                 });
             }
             if q.eta_seconds.is_some() || q.remaining_distance_m.is_some() {
@@ -718,7 +714,7 @@ fn vehicle_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot, time: f64) {
                         ui.add_space(8.0);
                     }
                     if let Some(d) = q.remaining_distance_m {
-                        caption(ui, "Reste");
+                        caption(ui, tr("Reste"));
                         ui.label(widgets::mono(fmt::fmt_distance(d)));
                     }
                 });
@@ -726,39 +722,39 @@ fn vehicle_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot, time: f64) {
         }
         ui.add_space(2.0);
         match &v.shields {
-            Some(sh) => widgets::ratio_gauge(ui, "Boucliers", sh.level, Tone::Fixed(theme::SHIELD)),
-            None => widgets::gauge(ui, "Boucliers", 0.0, 1.0, "—", Tone::Fixed(theme::MUTED)),
+            Some(sh) => widgets::ratio_gauge(ui, tr("Boucliers"), sh.level, Tone::Fixed(theme::shield())),
+            None => widgets::gauge(ui, tr("Boucliers"), 0.0, 1.0, "—", Tone::Fixed(theme::muted())),
         }
         match v.health {
-            Some(h) => widgets::ratio_gauge(ui, "Coque", h, Tone::HighGood),
-            None => widgets::gauge(ui, "Coque", 0.0, 1.0, "—", Tone::Fixed(theme::MUTED)),
+            Some(h) => widgets::ratio_gauge(ui, tr("Coque"), h, Tone::HighGood),
+            None => widgets::gauge(ui, tr("Coque"), 0.0, 1.0, "—", Tone::Fixed(theme::muted())),
         }
         if let Some(i) = data::instruments(s) {
-            widgets::ratio_gauge(ui, "Hydrogène", i.hydrogen_fuel, Tone::HighGood);
+            widgets::ratio_gauge(ui, tr("Hydrogène"), i.hydrogen_fuel, Tone::HighGood);
             if let Some(q) = i.quantum_fuel {
-                widgets::ratio_gauge(ui, "Carburant QT", q, Tone::Fixed(theme::VIOLET));
+                widgets::ratio_gauge(ui, tr("Carburant QT"), q, Tone::Fixed(theme::violet()));
             }
         }
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            caption(ui, "Vitesse · historique");
+            caption(ui, tr("Vitesse · historique"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (val, unit) = data::instruments(s).map(|i| speed_parts(i.speed)).unwrap_or(("—".into(), ""));
-                ui.label(RichText::new(format!("{val} {unit}")).font(theme::font_mono(14.0)).color(theme::PRIMARY));
+                ui.label(RichText::new(format!("{val} {unit}")).font(theme::font_mono(14.0)).color(theme::primary()));
             });
         });
-        slot.fill_with(ui, 48.0, |ui, h| sparkline(ui, &s.speed, theme::PRIMARY, h));
+        slot.fill_with(ui, 48.0, |ui, h| sparkline(ui, &s.speed, theme::primary(), h));
     });
 }
 
 fn position_panel(ui: &mut Ui, s: &TelemetryState, time: f64) {
-    widgets::panel(ui, "Position", "LOC-05", |ui| {
+    widgets::panel(ui, tr("Position"), "LOC-05", |ui| {
         let Some(loc) = data::location(s) else {
-            widgets::placeholder(ui, "Position inconnue");
+            widgets::placeholder(ui, tr("Position inconnue"));
             return;
         };
         if loc.hierarchy.is_empty() {
-            widgets::placeholder(ui, "Position inconnue");
+            widgets::placeholder(ui, tr("Position inconnue"));
         }
         // Vertical path: one node per hierarchy level, the current one highlighted.
         let n = loc.hierarchy.len();
@@ -777,17 +773,17 @@ fn position_panel(ui: &mut Ui, s: &TelemetryState, time: f64) {
                 let next = Pos2::new(rect.left() + 10.0 + ((i + 1) as f32 * 10.0).min(40.0), rect.bottom() + row_h / 2.0);
                 p.add(Shape::line(
                     vec![node, Pos2::new(node.x, rect.bottom()), Pos2::new(next.x, rect.bottom() + 6.0), next],
-                    Stroke::new(1.2, alpha(theme::PRIMARY, 0.45)),
+                    Stroke::new(1.2, alpha(theme::primary(), 0.45)),
                 ));
             }
-            let c = if last { theme::ACCENT } else { theme::PRIMARY };
+            let c = if last { theme::accent() } else { theme::primary() };
             let d = if last { 6.0 } else { 4.5 };
             let diamond = vec![node + Vec2::new(0.0, -d), node + Vec2::new(d, 0.0), node + Vec2::new(0.0, d), node + Vec2::new(-d, 0.0)];
             if last {
                 p.circle_stroke(node, 9.0 + 3.0 * k, Stroke::new(1.0, alpha(c, 0.6 * (1.0 - k) + 0.1)));
                 p.add(Shape::convex_polygon(diamond, c, Stroke::NONE));
             } else {
-                p.add(Shape::convex_polygon(diamond, theme::BG_DEEP, Stroke::new(1.3, c)));
+                p.add(Shape::convex_polygon(diamond, theme::bg_deep(), Stroke::new(1.3, c)));
             }
             let name = data::location_name(l);
             let tx = node.x + 16.0;
@@ -803,44 +799,44 @@ fn position_panel(ui: &mut Ui, s: &TelemetryState, time: f64) {
                 Align2::LEFT_CENTER,
                 name,
                 if last { theme::font_bold(16.5) } else { theme::font_bold(14.5) },
-                if last { theme::TEXT_BRIGHT } else { theme::TEXT },
+                if last { theme::text_bright() } else { theme::text() },
             );
         }
         ui.add_space(6.0);
-        widgets::section(ui, "Juridiction");
+        widgets::section(ui, tr("Juridiction"));
         match &loc.jurisdiction {
             Some(j) => {
-                ui.label(RichText::new(data::location_name(j)).font(theme::font_bold(15.5)).color(theme::TEXT_BRIGHT));
+                ui.label(RichText::new(data::location_name(j)).font(theme::font_bold(15.5)).color(theme::text_bright()));
             }
             None => {
-                ui.label(RichText::new("Hors juridiction").font(theme::font_bold(15.0)).color(theme::WARN));
+                ui.label(RichText::new(tr("Hors juridiction")).font(theme::font_bold(15.0)).color(theme::warn()));
             }
         }
         ui.add_space(4.0);
         if loc.armistice_zone {
-            pulsing_pill(ui, "Zone d'armistice", theme::GOOD, time);
+            pulsing_pill(ui, tr("Zone d'armistice"), theme::good(), time);
         } else {
-            widgets::badge(ui, "Armes autorisées", theme::MUTED);
+            widgets::badge(ui, tr("Armes autorisées"), theme::muted());
         }
     });
 }
 
 fn contract_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
-    widgets::panel_tinted(ui, "Contrat suivi", "CTR-06", theme::ACCENT, |ui| {
+    widgets::panel_tinted(ui, tr("Contrat suivi"), "CTR-06", theme::accent(), |ui| {
         let Some(d) = data::contract_details(s) else {
             if data::contract(s).is_some() {
-                widgets::placeholder(ui, "Détails du contrat en attente…");
+                widgets::placeholder(ui, tr("Détails du contrat en attente…"));
             } else {
-                widgets::placeholder(ui, "Aucun contrat suivi");
+                widgets::placeholder(ui, tr("Aucun contrat suivi"));
             }
             slot.fill(ui);
             return;
         };
-        ui.label(RichText::new(&d.title).font(theme::font_bold(18.0)).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new(&d.title).font(theme::font_bold(18.0)).color(theme::text_bright()));
         if !d.giver_name.is_empty() {
             ui.horizontal(|ui| {
-                caption(ui, "Donneur");
-                ui.label(RichText::new(&d.giver_name).color(theme::ACCENT));
+                caption(ui, tr("Donneur"));
+                ui.label(RichText::new(&d.giver_name).color(theme::accent()));
             });
         }
         ui.add_space(4.0);
@@ -849,43 +845,43 @@ fn contract_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
             let galley = ui.painter().layout(
                 o.text.clone(),
                 theme::font_body(15.5),
-                theme::TEXT_BRIGHT,
+                theme::text_bright(),
                 ui.available_width() - 24.0,
             );
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), galley.size().y + 12.0), Sense::hover());
             let p = ui.painter();
-            theme::horizontal_gradient(p, rect, alpha(theme::ACCENT, 0.14), Color32::TRANSPARENT);
-            p.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(3.0, rect.height())), 0.0, theme::ACCENT);
-            p.text(Pos2::new(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, "›", theme::font_bold(18.0), theme::ACCENT);
-            p.galley(Pos2::new(rect.left() + 22.0, rect.top() + 6.0), galley, theme::TEXT_BRIGHT);
+            theme::horizontal_gradient(p, rect, alpha(theme::accent(), 0.14), Color32::TRANSPARENT);
+            p.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(3.0, rect.height())), 0.0, theme::accent());
+            p.text(Pos2::new(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, "›", theme::font_bold(18.0), theme::accent());
+            p.galley(Pos2::new(rect.left() + 22.0, rect.top() + 6.0), galley, theme::text_bright());
             ui.add_space(4.0);
         }
         if d.objectives_total > 0 {
             widgets::gauge(
                 ui,
-                "Objectifs",
+                tr("Objectifs"),
                 d.objectives_completed as f32,
                 d.objectives_total as f32,
                 &format!("{} / {}", d.objectives_completed, d.objectives_total),
-                Tone::Fixed(theme::ACCENT),
+                Tone::Fixed(theme::accent()),
             );
         }
         ui.horizontal(|ui| {
-            caption(ui, "Temps restant");
+            caption(ui, tr("Temps restant"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match d.ends_at_unix_ms {
                 Some(end) => {
                     let left = data::ms_until(end);
                     if left > 0 {
-                        let c = if left < 10 * 60_000 { theme::WARN } else { theme::TEXT_BRIGHT };
+                        let c = if left < 10 * 60_000 { theme::warn() } else { theme::text_bright() };
                         let secs = left / 1000;
                         let txt = format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60);
                         ui.label(RichText::new(txt).font(theme::font_mono(24.0)).color(c));
                     } else {
-                        ui.label(RichText::new("DÉLAI EXPIRÉ").font(theme::font_bold(16.0)).color(theme::BAD));
+                        ui.label(RichText::new(tr("DÉLAI EXPIRÉ")).font(theme::font_bold(16.0)).color(theme::bad()));
                     }
                 }
                 None => {
-                    ui.label(RichText::new("Sans limite").font(theme::font_mono(15.0)).color(theme::MUTED));
+                    ui.label(RichText::new(tr("Sans limite")).font(theme::font_mono(15.0)).color(theme::muted()));
                 }
             });
         });
@@ -894,9 +890,9 @@ fn contract_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
 }
 
 fn events_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
-    widgets::panel(ui, "Derniers événements", "LOG-07", |ui| {
+    widgets::panel(ui, tr("Derniers événements"), "LOG-07", |ui| {
         if s.events.is_empty() {
-            widgets::placeholder(ui, "Aucun événement pour l'instant");
+            widgets::placeholder(ui, tr("Aucun événement pour l'instant"));
         }
         let width = ui.available_width();
         let row_step = 26.0 + ui.spacing().item_spacing.y;
@@ -909,7 +905,7 @@ fn events_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
             if i == 0 {
                 theme::horizontal_gradient(&p, rect, alpha(color, 0.12), Color32::TRANSPARENT);
             } else if i % 2 == 0 {
-                p.rect_filled(rect, 0.0, Color32::from_rgba_premultiplied(10, 22, 36, 70));
+                p.rect_filled(rect, 0.0, theme::dark(10, 22, 36, 70));
             }
             p.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(3.0, rect.height())), 0.0, alpha(color, fade));
             let y = rect.center().y;
@@ -918,7 +914,7 @@ fn events_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
                 Align2::LEFT_CENTER,
                 e.at.format("%H:%M:%S").to_string(),
                 theme::font_mono(13.0),
-                alpha(theme::MUTED, fade.max(0.5)),
+                alpha(theme::muted(), fade.max(0.5)),
             );
             // Kind tag.
             let tag = Rect::from_min_size(Pos2::new(rect.left() + 86.0, y - 8.0), Vec2::new(52.0, 16.0));
@@ -930,7 +926,7 @@ fn events_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
                 Align2::LEFT_CENTER,
                 e.message.replace('→', "›"),
                 theme::font_body(15.0),
-                alpha(if i == 0 { theme::TEXT_BRIGHT } else { theme::TEXT }, fade.max(0.55)),
+                alpha(if i == 0 { theme::text_bright() } else { theme::text() }, fade.max(0.55)),
             );
         }
         slot.fill(ui);
@@ -938,12 +934,12 @@ fn events_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
 }
 
 fn trends_panel(ui: &mut Ui, s: &TelemetryState, slot: &mut Slot) {
-    widgets::panel(ui, "Tendances", "TRD-08", |ui| {
+    widgets::panel(ui, tr("Tendances"), "TRD-08", |ui| {
         let rows: [(&str, &History, Color32, &str); 4] = [
-            ("Santé", &s.health, theme::GOOD, "%"),
-            ("Boucliers", &s.shields, theme::SHIELD, "%"),
-            ("Coque", &s.hull, theme::ACCENT, "%"),
-            ("Facteur G", &s.g_force, theme::VIOLET, "G"),
+            (tr("Santé"), &s.health, theme::good(), "%"),
+            (tr("Boucliers"), &s.shields, theme::shield(), "%"),
+            (tr("Coque"), &s.hull, theme::accent(), "%"),
+            (tr("Facteur G"), &s.g_force, theme::violet(), "G"),
         ];
         // Each row = caption + sparkline + 2 px (+ item spacing); stretch the sparklines in the
         // wide layout.

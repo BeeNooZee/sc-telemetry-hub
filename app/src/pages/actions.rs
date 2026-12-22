@@ -1,5 +1,7 @@
 //! "Actions": list and trigger game actions through the Telemetry API.
 
+use sc_core::i18n::{tr, tr_dyn};
+use sc_core::trf;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
@@ -107,7 +109,7 @@ impl ActionsUi {
                     self.pending.remove(&name);
                     let (short, short_c) = match &result {
                         Ok((status, _)) => short_status(*status),
-                        Err(_) => ("ERREUR", theme::BAD),
+                        Err(_) => (tr("ERREUR"), theme::bad()),
                     };
                     self.flash.insert(name.clone(), (Instant::now(), short, short_c));
                     let entry = match result {
@@ -116,13 +118,90 @@ impl ActionsUi {
                             let txt = if message.is_empty() { lbl.to_string() } else { format!("{lbl} — {message}") };
                             (txt, c)
                         }
-                        Err(e) => (format!("Erreur : {e}"), theme::BAD),
+                        Err(e) => (trf!("Erreur : {e}", "Error: {e}"), theme::bad()),
                     };
                     self.results.insert(name, entry);
                 }
             }
         }
     }
+}
+
+/// Label of an action key.
+pub(crate) fn action_label(id: &str, category: &str) -> String {
+    key_meta(id, category).1
+}
+
+impl ActionsUi {
+    pub(crate) fn list(&self) -> &[TriggerableAction] {
+        &self.actions
+    }
+
+    /// Fetches the actions once, without waiting for a tap (listing sends nothing to the game).
+    pub(crate) fn autoload(&mut self, ui: &Ui, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
+        self.poll();
+        self.edit_favorites = false;
+        if self.actions.is_empty() && !self.deck_autoloaded {
+            self.deck_autoloaded = true;
+            load(ui, self, rt, cfg);
+        }
+    }
+
+    pub(crate) fn reload(&mut self, ui: &Ui, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
+        if !self.loading {
+            load(ui, self, rt, cfg);
+        }
+    }
+
+    /// Actions being sent right now.
+    #[cfg(test)]
+    pub(crate) fn sent(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub(crate) fn loading(&self) -> bool {
+        self.loading
+    }
+}
+
+/// Ids and labels grouped by category, in display order.
+pub(crate) fn by_category(list: &[TriggerableAction]) -> Vec<(String, Vec<(String, String)>)> {
+    let mut groups: BTreeMap<(usize, &str), Vec<(String, String)>> = BTreeMap::new();
+    for a in list {
+        let label = key_meta(&a.action_name, &a.category).1;
+        groups.entry((cat_rank(&a.category), &a.category)).or_default().push((a.action_name.clone(), label));
+    }
+    groups.into_iter().map(|((_, cat), l)| (cat_label(cat), l)).collect()
+}
+
+/// Action key of the hub: one tap sends one action. With `live` off it is only painted.
+/// Returns the action to send.
+pub(crate) fn hub_key(ui: &Ui, rect: Rect, id: &str, live: bool, st: &mut ActionsUi) -> Option<(String, Option<u32>)> {
+    let known = st.actions.iter().find(|a| a.action_name == id).cloned();
+    if let (Some(a), true) = (&known, live) {
+        let color = cat_color(cat_rank(&a.category));
+        return deck_key(ui, rect, a, color, st);
+    }
+    // Not offered by the game right now (list not loaded, other version) or being edited.
+    let category = known.as_ref().map(|a| a.category.as_str()).unwrap_or_default();
+    let color = if known.is_some() { cat_color(cat_rank(category)) } else { theme::muted() };
+    let (icon, label) = key_meta(id, category);
+    let p = ui.painter();
+    p.extend(widgets::paint_plate(rect, 12.0, theme::dark(5, 12, 22, 235), alpha(color, 0.45), color));
+    paint_icon(p, icon, Pos2::new(rect.center().x, rect.top() + rect.height() * 0.38), rect.height() * 0.36, color);
+    let g = fit_galley(p, &label, theme::font_bold, (rect.height() * 0.12).clamp(15.0, 22.0), 11.0, rect.width() - 16.0, theme::text());
+    paint_centered(p, g, Pos2::new(rect.center().x, rect.top() + rect.height() * 0.72), theme::text());
+    if live && known.is_none() {
+        let resp = ui.interact(rect, egui::Id::unique(("hub_key_off", id, rect.min.x as i32, rect.min.y as i32)), Sense::hover());
+        let why = if st.actions.is_empty() { tr("Actions non chargées") } else { tr("Action non proposée par le jeu") };
+        resp.on_hover_text(why);
+    }
+    None
+}
+
+/// Sends an action chosen by a tap on a hub key.
+pub(crate) fn send(ui: &Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig, (name, hold): (String, Option<u32>)) {
+    trigger(ui, st, rt, cfg, &name, hold);
 }
 
 fn load(ui: &Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
@@ -165,21 +244,21 @@ pub fn show(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: 
 
     // ---- command bar
     let mut do_load = false;
-    widgets::panel(ui, "Commandes", "ACT-CMD", |ui| {
+    widgets::panel(ui, tr("Commandes"), "ACT-CMD", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
-            let label = if st.actions.is_empty() { "Charger les actions" } else { "Recharger les actions" };
-            if big_button(ui, label, theme::PRIMARY, !st.loading).clicked() {
+            let label = if st.actions.is_empty() { tr("Charger les actions") } else { tr("Recharger les actions") };
+            if big_button(ui, label, theme::primary(), !st.loading).clicked() {
                 do_load = true;
             }
             let w = (ui.available_width() - 260.0).clamp(240.0, 420.0);
-            search_field(ui, &mut st.search, "nom ou catégorie", w);
+            search_field(ui, &mut st.search, tr("nom ou catégorie"), w);
             if !st.actions.is_empty() {
                 let cats: HashSet<&str> = st.actions.iter().map(|a| a.category.as_str()).collect();
                 ui.add_space(6.0);
-                mini_stat(ui, "Actions", st.actions.len(), theme::PRIMARY);
-                mini_stat(ui, "Catégories", cats.len(), theme::ACCENT);
-                mini_stat(ui, "Maintien", st.actions.iter().filter(|a| a.holdable).count(), theme::VIOLET);
+                mini_stat(ui, "Actions", st.actions.len(), theme::primary());
+                mini_stat(ui, tr("Catégories"), cats.len(), theme::accent());
+                mini_stat(ui, tr("Maintien"), st.actions.iter().filter(|a| a.holdable).count(), theme::violet());
             }
         });
     });
@@ -195,23 +274,23 @@ pub fn show(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: 
     }
     if let Some(e) = st.error.clone() {
         let mut retry = false;
-        widgets::panel_tinted(ui, "Liaison impossible", "ERR-ACT", theme::BAD, |ui| {
+        widgets::panel_tinted(ui, tr("Liaison impossible"), "ERR-ACT", theme::bad(), |ui| {
             ui.horizontal(|ui| {
-                alert_glyph(ui, theme::BAD, 34.0);
+                alert_glyph(ui, theme::bad(), 34.0);
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("IMPOSSIBLE DE CHARGER LES ACTIONS")
+                        RichText::new(tr("IMPOSSIBLE DE CHARGER LES ACTIONS"))
                             .font(theme::font_bold(15.0))
-                            .color(theme::BAD)
+                            .color(theme::bad())
                             .extra_letter_spacing(1.0),
                     );
-                    ui.label(RichText::new(e).font(theme::font_mono(13.5)).color(theme::TEXT));
+                    ui.label(RichText::new(e).font(theme::font_mono(13.5)).color(theme::text()));
                     ui.label(
-                        RichText::new("Vérifiez que le jeu est lancé, que la connexion est active et que « Game Telemetry Actions » est activé.")
-                            .color(theme::MUTED),
+                        RichText::new(tr("Vérifiez que le jeu est lancé, que la connexion est active et que « Game Telemetry Actions » est activé."))
+                            .color(theme::muted()),
                     );
                     ui.add_space(4.0);
-                    if widgets::hud_button(ui, "Réessayer", theme::BAD).clicked() {
+                    if widgets::hud_button(ui, tr("Réessayer"), theme::bad()).clicked() {
                         retry = true;
                     }
                 });
@@ -242,15 +321,18 @@ fn action_list(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cf
         needle.is_empty()
             || a.action_name.to_lowercase().contains(&needle)
             || a.category.to_lowercase().contains(&needle)
+            || cat_label(&a.category).to_lowercase().contains(&needle)
+            || key_meta(&a.action_name, &a.category).1.to_lowercase().contains(&needle)
     };
     for a in rest {
         if matches(&a) {
-            let cat = if a.category.is_empty() { "Sans catégorie".to_string() } else { a.category.clone() };
+            let cat = if a.category.is_empty() { tr("Sans catégorie").to_string() } else { a.category.clone() };
             groups.entry(cat).or_default().push(a);
         }
     }
     let fav: Vec<_> = fav.into_iter().filter(matches).collect();
     let mut groups: Vec<(String, Vec<TriggerableAction>)> = groups.into_iter().collect();
+    groups.sort_by_key(|(c, _)| cat_rank(c));
     if !fav.is_empty() {
         groups.insert(0, (FAVORITES.to_string(), fav));
     }
@@ -258,21 +340,21 @@ fn action_list(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cf
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("AFFICHÉES")
+            RichText::new(tr("AFFICHÉES"))
                 .font(theme::font_bold(12.0))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(1.2),
         );
         ui.label(
             RichText::new(format!("{shown} / {}", st.actions.len()))
                 .font(theme::font_mono(14.5))
-                .color(if shown == st.actions.len() { theme::PRIMARY } else { theme::ACCENT }),
+                .color(if shown == st.actions.len() { theme::primary() } else { theme::accent() }),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::hud_button(ui, "Tout replier", theme::MUTED).clicked() {
+            if widgets::hud_button(ui, tr("Tout replier"), theme::muted()).clicked() {
                 st.collapsed = groups.iter().map(|(c, _)| c.clone()).collect();
             }
-            if widgets::hud_button(ui, "Tout déplier", theme::PRIMARY).clicked() {
+            if widgets::hud_button(ui, tr("Tout déplier"), theme::primary()).clicked() {
                 st.collapsed.clear();
             }
         });
@@ -280,8 +362,8 @@ fn action_list(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cf
     ui.add_space(8.0);
 
     if groups.is_empty() {
-        widgets::panel(ui, "Aucun résultat", "ACT-404", |ui| {
-            widgets::placeholder(ui, "Aucune action ne correspond à la recherche.");
+        widgets::panel(ui, tr("Aucun résultat"), "ACT-404", |ui| {
+            widgets::placeholder(ui, tr("Aucune action ne correspond à la recherche."));
         });
         return;
     }
@@ -318,9 +400,9 @@ fn category_bar(ui: &mut Ui, cat: &str, idx: usize, list: &[TriggerableAction], 
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
     let p = ui.painter();
     let hovered = resp.hovered();
-    let color = theme::ACCENT;
+    let color = theme::accent();
     let pts = widgets::chamfer(rect, 10.0);
-    theme::horizontal_gradient(p, rect.shrink(1.0), alpha(color, if hovered { 0.20 } else { 0.12 }), alpha(theme::PANEL, 0.6));
+    theme::horizontal_gradient(p, rect.shrink(1.0), alpha(color, if hovered { 0.20 } else { 0.12 }), alpha(theme::panel(), 0.6));
     p.add(Shape::closed_line(pts.clone(), Stroke::new(1.0, if hovered { color } else { alpha(color, 0.45) })));
     p.add(Shape::line_segment([pts[5], pts[0]], Stroke::new(2.0, color)));
     p.add(Shape::line_segment([pts[2], pts[3]], Stroke::new(2.0, color)));
@@ -337,9 +419,9 @@ fn category_bar(ui: &mut Ui, cat: &str, idx: usize, list: &[TriggerableAction], 
     let name = p.text(
         Pos2::new(rect.left() + 40.0, rect.center().y),
         Align2::LEFT_CENTER,
-        cat.to_uppercase(),
+        cat_label(cat),
         theme::font_display(13.0),
-        theme::TEXT_BRIGHT,
+        theme::text_bright(),
     );
     p.text(
         Pos2::new(name.right() + 14.0, rect.center().y),
@@ -350,7 +432,7 @@ fn category_bar(ui: &mut Ui, cat: &str, idx: usize, list: &[TriggerableAction], 
     );
 
     // Right side: results summary + count.
-    let ok = list.iter().filter(|a| st.results.get(&a.action_name).is_some_and(|(_, c)| *c == theme::GOOD)).count();
+    let ok = list.iter().filter(|a| st.results.get(&a.action_name).is_some_and(|(_, c)| *c == theme::good())).count();
     let cnt = p.text(
         Pos2::new(rect.right() - 16.0, rect.center().y),
         Align2::RIGHT_CENTER,
@@ -363,7 +445,7 @@ fn category_bar(ui: &mut Ui, cat: &str, idx: usize, list: &[TriggerableAction], 
         Align2::RIGHT_CENTER,
         "ACTIONS",
         theme::font_bold(12.0),
-        theme::MUTED,
+        theme::muted(),
     );
     if ok > 0 {
         p.text(
@@ -371,7 +453,7 @@ fn category_bar(ui: &mut Ui, cat: &str, idx: usize, list: &[TriggerableAction], 
             Align2::RIGHT_CENTER,
             format!("{ok} OK"),
             theme::font_mono(13.0),
-            theme::GOOD,
+            theme::good(),
         );
     }
     if hovered {
@@ -407,9 +489,9 @@ fn action_tile(ui: &mut Ui, a: &TriggerableAction, st: &mut ActionsUi) -> Option
     let busy = st.pending.contains(&a.action_name);
     let result = st.results.get(&a.action_name).cloned();
     let status_color = if busy {
-        theme::WARN
+        theme::warn()
     } else {
-        result.as_ref().map(|(_, c)| *c).unwrap_or(theme::LINE_BRIGHT)
+        result.as_ref().map(|(_, c)| *c).unwrap_or(theme::line_bright())
     };
     let mut fire = None;
 
@@ -421,16 +503,16 @@ fn action_tile(ui: &mut Ui, a: &TriggerableAction, st: &mut ActionsUi) -> Option
             ui.spacing_mut().item_spacing.y = 6.0;
             // Name row.
             ui.horizontal(|ui| {
-                widgets::led_dot(ui, if result.is_some() || busy { status_color } else { theme::OFF }, busy);
+                widgets::led_dot(ui, if result.is_some() || busy { status_color } else { theme::off() }, busy);
                 let fav = st.is_favorite(&a.action_name);
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                paint_star(ui.painter(), r.center(), 7.5, fav, if resp.hovered() { theme::TEXT_BRIGHT } else { theme::WARN });
-                if resp.on_hover_text(if fav { "Retirer des favoris" } else { "Ajouter aux favoris" }).clicked() {
+                paint_star(ui.painter(), r.center(), 7.5, fav, if resp.hovered() { theme::text_bright() } else { theme::warn() });
+                if resp.on_hover_text(if fav { tr("Retirer des favoris") } else { tr("Ajouter aux favoris") }).clicked() {
                     st.toggle_favorite(&a.action_name);
                 }
                 ui.add(
                     egui::Label::new(
-                        RichText::new(&a.action_name).font(theme::font_mono(14.5)).color(theme::TEXT_BRIGHT),
+                        RichText::new(&a.action_name).font(theme::font_mono(14.5)).color(theme::text_bright()),
                     )
                     .truncate(),
                 );
@@ -440,14 +522,14 @@ fn action_tile(ui: &mut Ui, a: &TriggerableAction, st: &mut ActionsUi) -> Option
             ui.horizontal(|ui| {
                 match &hold {
                     Some(v) => {
-                        widgets::badge(ui, "Maintien", theme::VIOLET);
+                        widgets::badge(ui, tr("Maintien"), theme::violet());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let txt = if **v == 0 { "impulsion".to_string() } else { format!("{:.2} s", **v as f32 / 1000.0) };
-                            ui.label(RichText::new(txt).font(theme::font_mono(14.0)).color(theme::VIOLET));
-                            ui.label(RichText::new("DURÉE").font(theme::font_bold(11.5)).color(theme::MUTED));
+                            ui.label(RichText::new(txt).font(theme::font_mono(14.0)).color(theme::violet()));
+                            ui.label(RichText::new(tr("DURÉE")).font(theme::font_bold(11.5)).color(theme::muted()));
                         });
                     }
-                    None => widgets::badge(ui, "Impulsion", theme::MUTED),
+                    None => widgets::badge(ui, tr("Impulsion"), theme::muted()),
                 }
             });
             ui.horizontal(|ui| {
@@ -456,13 +538,13 @@ fn action_tile(ui: &mut Ui, a: &TriggerableAction, st: &mut ActionsUi) -> Option
                     Some(v) => {
                         ui.spacing_mut().slider_width = ui.available_width();
                         ui.add(egui::Slider::new(v, 0..=10_000).step_by(50.0).trailing_fill(true).show_value(false))
-                            .on_hover_text("Durée de maintien (0 = simple appui)");
+                            .on_hover_text(tr("Durée de maintien (0 = simple appui)"));
                     }
                     None => {
                         ui.label(
-                            RichText::new("Déclenchement instantané · pas de maintien")
+                            RichText::new(tr("Déclenchement instantané · pas de maintien"))
                                 .font(theme::font_body(14.0))
-                                .color(alpha(theme::MUTED, 0.8)),
+                                .color(alpha(theme::muted(), 0.8)),
                         );
                     }
                 }
@@ -470,11 +552,11 @@ fn action_tile(ui: &mut Ui, a: &TriggerableAction, st: &mut ActionsUi) -> Option
             // Trigger row.
             ui.horizontal(|ui| {
                 if busy {
-                    scan_loader(ui, 120.0, theme::WARN);
+                    scan_loader(ui, 120.0, theme::warn());
                     ui.label(
-                        RichText::new("ENVOI…").font(theme::font_bold(13.0)).color(theme::WARN).extra_letter_spacing(1.0),
+                        RichText::new(tr("ENVOI…")).font(theme::font_bold(13.0)).color(theme::warn()).extra_letter_spacing(1.0),
                     );
-                } else if widgets::hud_button(ui, "Déclencher", theme::PRIMARY).clicked() {
+                } else if widgets::hud_button(ui, tr("Déclencher"), theme::primary()).clicked() {
                     let hold = if a.holdable {
                         st.hold_ms.get(&a.action_name).copied().filter(|v| *v > 0)
                     } else {
@@ -489,9 +571,9 @@ fn action_tile(ui: &mut Ui, a: &TriggerableAction, st: &mut ActionsUi) -> Option
             });
         });
     let rect = inner.response.rect;
-    let fill = Color32::from_rgba_premultiplied(6, 14, 25, 215);
-    let accent = if result.is_some() || busy { status_color } else { theme::PRIMARY_DIM };
-    let mut shapes = widgets::paint_plate(rect, 9.0, fill, theme::LINE, accent);
+    let fill = theme::dark(6, 14, 25, 215);
+    let accent = if result.is_some() || busy { status_color } else { theme::primary_dim() };
+    let mut shapes = widgets::paint_plate(rect, 9.0, fill, theme::line(), accent);
     if let Some((_, c)) = &result {
         // Status wash on the left edge.
         let wash = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 9.0), Vec2::new(3.0, rect.height() - 18.0));
@@ -505,33 +587,33 @@ fn action_tile(ui: &mut Ui, a: &TriggerableAction, st: &mut ActionsUi) -> Option
 // ============================================================ panels & states
 
 fn requirements_panel(ui: &mut Ui) {
-    widgets::panel_tinted(ui, "Prérequis · actions de jeu", "ACT-REQ", theme::ACCENT, |ui| {
+    widgets::panel_tinted(ui, tr("Prérequis · actions de jeu"), "ACT-REQ", theme::accent(), |ui| {
         ui.horizontal(|ui| {
-            alert_glyph(ui, theme::ACCENT, 40.0);
+            alert_glyph(ui, theme::accent(), 40.0);
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new("Nécessite").color(theme::TEXT));
-                    widgets::pill(ui, "Game Telemetry Actions = Oui", theme::ACCENT);
-                    ui.label(RichText::new("dans le jeu (Options > Comms, FOIP, VR & Head Tracking) ou").color(theme::TEXT));
+                    ui.label(RichText::new(tr("Nécessite")).color(theme::text()));
+                    widgets::pill(ui, tr("Game Telemetry Actions = Oui"), theme::accent());
+                    ui.label(RichText::new(tr("dans le jeu (Options > Comms, FOIP, VR & Head Tracking) ou")).color(theme::text()));
                     ui.label(
                         RichText::new("server.game.telemetry.trigger.actions.enabled = 1")
                             .font(theme::font_mono(13.5))
-                            .color(theme::PRIMARY)
-                            .background_color(Color32::from_rgba_premultiplied(2, 8, 14, 200)),
+                            .color(theme::primary())
+                            .background_color(theme::dark(2, 8, 14, 200)),
                     );
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    widgets::badge(ui, "Combat exclu", theme::BAD);
+                    widgets::badge(ui, tr("Combat exclu"), theme::bad());
                     ui.label(
                         RichText::new(
-                            "Les actions de combat sont exclues par le jeu. Une action ne fonctionne que si elle est \
-                             disponible dans le contexte actuel (siège, véhicule…).",
+                            tr("Les actions de combat sont exclues par le jeu. Une action ne fonctionne que si elle est \
+                             disponible dans le contexte actuel (siège, véhicule…)."),
                         )
-                        .color(theme::MUTED),
+                        .color(theme::muted()),
                     );
                 });
             });
@@ -540,23 +622,23 @@ fn requirements_panel(ui: &mut Ui) {
 }
 
 fn loading_panel(ui: &mut Ui) {
-    widgets::panel(ui, "Interrogation du jeu", "ACT-SYNC", |ui| {
+    widgets::panel(ui, tr("Interrogation du jeu"), "ACT-SYNC", |ui| {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let t = ui.input(|i| i.time);
             let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-            spinner_ring(ui, r, t, theme::PRIMARY);
+            spinner_ring(ui, r, t, theme::primary());
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 let dots = ".".repeat(((t * 3.0) as usize) % 4);
                 ui.label(
-                    RichText::new(format!("TRANSMISSION EN COURS{dots}"))
+                    RichText::new(trf!("TRANSMISSION EN COURS{dots}", "TRANSMITTING{dots}"))
                         .font(theme::font_display(14.0))
-                        .color(theme::TEXT_BRIGHT)
+                        .color(theme::text_bright())
                         .extra_letter_spacing(1.0),
                 );
-                ui.label(RichText::new("Récupération de la liste des actions déclenchables…").color(theme::MUTED));
-                scan_loader(ui, ui.available_width().min(520.0), theme::PRIMARY);
+                ui.label(RichText::new(tr("Récupération de la liste des actions déclenchables…")).color(theme::muted()));
+                scan_loader(ui, ui.available_width().min(520.0), theme::primary());
             });
         });
         ui.add_space(4.0);
@@ -564,7 +646,7 @@ fn loading_panel(ui: &mut Ui) {
 }
 
 fn empty_panel(ui: &mut Ui) {
-    widgets::panel(ui, "Console d'actions", "ACT-IDLE", |ui| {
+    widgets::panel(ui, tr("Console d'actions"), "ACT-IDLE", |ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 300.0), Sense::hover());
         let p = ui.painter_at(rect);
         let t = ui.input(|i| i.time);
@@ -580,8 +662,8 @@ fn empty_panel(ui: &mut Ui) {
                 })
                 .collect()
         };
-        p.add(Shape::convex_polygon(hex(44.0), alpha(theme::PRIMARY, 0.06), Stroke::new(1.5, alpha(theme::PRIMARY, 0.7))));
-        p.add(Shape::closed_line(hex(56.0), Stroke::new(1.0, alpha(theme::PRIMARY, 0.25))));
+        p.add(Shape::convex_polygon(hex(44.0), alpha(theme::primary(), 0.06), Stroke::new(1.5, alpha(theme::primary(), 0.7))));
+        p.add(Shape::closed_line(hex(56.0), Stroke::new(1.0, alpha(theme::primary(), 0.25))));
         let rot = (t * 0.6) as f32;
         for k in 0..24 {
             let a0 = rot + k as f32 * std::f32::consts::TAU / 24.0;
@@ -589,7 +671,7 @@ fn empty_panel(ui: &mut Ui) {
             let r = 72.0;
             p.line_segment(
                 [c + Vec2::new(a0.cos(), a0.sin()) * r, c + Vec2::new(a1.cos(), a1.sin()) * r],
-                Stroke::new(2.0, alpha(theme::PRIMARY, if k % 6 == 0 { 0.8 } else { 0.25 })),
+                Stroke::new(2.0, alpha(theme::primary(), if k % 6 == 0 { 0.8 } else { 0.25 })),
             );
         }
         // Lightning-ish "trigger" glyph.
@@ -602,40 +684,40 @@ fn empty_panel(ui: &mut Ui) {
             c + Vec2::new(0.0, -4.0),
         ];
         let glow = 0.6 + 0.4 * theme::pulse(t, 0.7);
-        p.add(Shape::closed_line(bolt.clone(), Stroke::new(6.0, alpha(theme::ACCENT, 0.15 * glow))));
-        p.add(Shape::closed_line(bolt, Stroke::new(2.0, alpha(theme::ACCENT, glow))));
+        p.add(Shape::closed_line(bolt.clone(), Stroke::new(6.0, alpha(theme::accent(), 0.15 * glow))));
+        p.add(Shape::closed_line(bolt, Stroke::new(2.0, alpha(theme::accent(), glow))));
 
         p.text(
             Pos2::new(c.x, rect.top() + 200.0),
             Align2::CENTER_CENTER,
-            "AUCUNE ACTION CHARGÉE",
+            tr("AUCUNE ACTION CHARGÉE"),
             theme::font_display(18.0),
-            theme::TEXT_BRIGHT,
+            theme::text_bright(),
         );
         p.text(
             Pos2::new(c.x, rect.top() + 228.0),
             Align2::CENTER_CENTER,
-            "Lancez le jeu, connectez-vous puis cliquez sur « Charger les actions ».",
+            tr("Lancez le jeu, connectez-vous puis cliquez sur « Charger les actions »."),
             theme::font_body(15.5),
-            theme::MUTED,
+            theme::muted(),
         );
-        let steps = ["JEU LANCÉ", "LIAISON ACTIVE", "ACTIONS = OUI"];
+        let steps = [tr("JEU LANCÉ"), tr("LIAISON ACTIVE"), tr("ACTIONS = OUI")];
         let total_w = 3.0 * 150.0;
         for (k, s) in steps.iter().enumerate() {
             let x = c.x - total_w / 2.0 + k as f32 * 150.0 + 75.0;
             let y = rect.top() + 268.0;
             let r = Rect::from_center_size(Pos2::new(x, y), Vec2::new(138.0, 24.0));
             let pts = widgets::chamfer(r, 6.0);
-            p.add(Shape::convex_polygon(pts.clone(), alpha(theme::PRIMARY, 0.06), Stroke::NONE));
-            p.add(Shape::closed_line(pts, Stroke::new(1.0, theme::LINE_BRIGHT)));
+            p.add(Shape::convex_polygon(pts.clone(), alpha(theme::primary(), 0.06), Stroke::NONE));
+            p.add(Shape::closed_line(pts, Stroke::new(1.0, theme::line_bright())));
             p.text(
                 Pos2::new(r.left() + 12.0, y),
                 Align2::LEFT_CENTER,
                 format!("{}", k + 1),
                 theme::font_mono(13.0),
-                theme::ACCENT,
+                theme::accent(),
             );
-            p.text(Pos2::new(r.left() + 26.0, y), Align2::LEFT_CENTER, *s, theme::font_bold(12.5), theme::TEXT);
+            p.text(Pos2::new(r.left() + 26.0, y), Align2::LEFT_CENTER, *s, theme::font_bold(12.5), theme::text());
         }
     });
 }
@@ -652,7 +734,7 @@ fn big_button(ui: &mut Ui, text: &str, color: Color32, enabled: bool) -> Respons
     let p = ui.painter();
     let hovered = enabled && resp.hovered();
     let pressed = enabled && resp.is_pointer_button_down_on();
-    let col = if enabled { color } else { theme::MUTED };
+    let col = if enabled { color } else { theme::muted() };
     let t = ui.input(|i| i.time);
     let pts = widgets::chamfer(rect, 11.0);
     let glow = if enabled { 0.10 + 0.08 * theme::pulse(t, 0.5) } else { 0.0 };
@@ -680,7 +762,7 @@ fn big_button(ui: &mut Ui, text: &str, color: Color32, enabled: bool) -> Respons
             Stroke::new(2.0, col),
         ));
     }
-    let text_color = if hovered { theme::TEXT_BRIGHT } else { col };
+    let text_color = if hovered { theme::text_bright() } else { col };
     p.galley_with_override_text_color(
         Pos2::new(rect.left() + 42.0, cy - galley.size().y / 2.0),
         galley,
@@ -699,7 +781,7 @@ fn mini_stat(ui: &mut Ui, caption: &str, n: usize, color: Color32) {
         ui.label(
             RichText::new(caption.to_uppercase())
                 .font(theme::font_bold(11.5))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(1.0),
         );
         ui.label(RichText::new(n.to_string()).font(theme::font_mono(18.0)).color(color));
@@ -735,7 +817,7 @@ fn spinner_ring(ui: &Ui, rect: Rect, t: f64, color: Color32) {
         let a = (1.0 - age as f32 / n as f32).powf(2.0);
         p.line_segment(
             [c + Vec2::new(a0.cos(), a0.sin()) * r, c + Vec2::new(a1.cos(), a1.sin()) * r],
-            Stroke::new(3.0, theme::OFF.lerp_to_gamma(color, a)),
+            Stroke::new(3.0, theme::off().lerp_to_gamma(color, a)),
         );
     }
     p.circle_stroke(c, r * 0.55, Stroke::new(1.0, alpha(color, 0.3)));
@@ -760,14 +842,14 @@ const TOP_BAR_H: f32 = 46.0;
 fn short_status(status: i32) -> (&'static str, Color32) {
     use sc_proto::TriggerGameActionStatus as S;
     match S::try_from(status) {
-        Ok(S::Ok) => ("OK", theme::GOOD),
-        Ok(S::UnknownAction) => ("INCONNUE", theme::BAD),
-        Ok(S::MapInactive) => ("INACTIF ICI", theme::WARN),
-        Ok(S::RateLimited) => ("TROP RAPIDE", theme::WARN),
-        Ok(S::Failed) => ("ÉCHEC", theme::BAD),
-        Ok(S::HoldNotAllowed) => ("MAINTIEN REFUSÉ", theme::BAD),
-        Ok(S::Filtered) => ("BLOQUÉE", theme::WARN),
-        _ => ("STATUT ?", theme::MUTED),
+        Ok(S::Ok) => ("OK", theme::good()),
+        Ok(S::UnknownAction) => (tr("INCONNUE"), theme::bad()),
+        Ok(S::MapInactive) => (tr("INACTIF ICI"), theme::warn()),
+        Ok(S::RateLimited) => (tr("TROP RAPIDE"), theme::warn()),
+        Ok(S::Failed) => (tr("ÉCHEC"), theme::bad()),
+        Ok(S::HoldNotAllowed) => (tr("MAINTIEN REFUSÉ"), theme::bad()),
+        Ok(S::Filtered) => (tr("BLOQUÉE"), theme::warn()),
+        _ => (tr("STATUT ?"), theme::muted()),
     }
 }
 
@@ -797,128 +879,194 @@ enum Icon {
     Generic,
 }
 
-/// Icon + short French label for an action id (heuristic, so unknown ids still look right).
-fn key_meta(id: &str, category: &str) -> (Icon, String) {
+/// Known action ids (or their common start) with their icon and label.
+const KEYS: &[(&str, Icon, &str)] = {
     use Icon::*;
+    &[
+        ("v_flightready", Ready, "PRÊT AU VOL"),
+        ("v_lights", Lights, "FEUX"),
+        ("toggle_flashlight", Lights, "LAMPE"),
+        ("v_light_amplification", NightVision, "VISION NOCT."),
+        ("mobiglas", Generic, "MOBIGLAS"),
+        ("toggleequiphelmet", Generic, "CASQUE"),
+        ("visor_wipe", Generic, "ESSUYER VISIÈRE"),
+        ("v_starmap", Quantum, "CARTE"),
+        ("pc_pit_inventory", Generic, "INVENTAIRE"),
+        ("foip_cyclechannel", Generic, "CANAL VOCAL"),
+        ("foip_pushtotalk", Generic, "MICRO"),
+        ("foip_pushtotalk_proximity", Generic, "MICRO PROXIMITÉ"),
+        ("foip_viewownplayer", Generic, "CAMÉRA FOIP"),
+        ("headtrack_enabled", Target, "HEAD TRACKING"),
+        ("headtrack_recenter_device", Target, "RECENTRER TÊTE"),
+        ("hmd_recenter", Target, "RECENTRER VR"),
+        ("hmd_theater_mode", Generic, "VR CINÉMA"),
+        ("hmd", Generic, "CASQUE VR"),
+        ("v_open_all_doors", DoorOpen, "OUVRIR PORTES"),
+        ("v_close_all_doors", DoorClose, "FERMER PORTES"),
+        ("v_toggle_all_doors", DoorOpen, "PORTES"),
+        ("v_lock_all_doors", Lock, "VERR. PORTES"),
+        ("v_unlock_all_doors", Unlock, "DÉVERR. PORTES"),
+        ("v_toggle_all_doorlocks", Lock, "VERROU PORTES"),
+        ("v_lock_all_ports", Lock, "VERR. SAS"),
+        ("v_unlock_all_ports", Unlock, "DÉVERR. SAS"),
+        ("v_toggle_all_portlocks", Lock, "VERROU SAS"),
+        ("v_eject", Engines, "ÉJECTION"),
+        ("v_emergency_exit", DoorOpen, "SORTIE URGENCE"),
+        ("v_enter_remote_turret", Target, "TOURELLE"),
+        ("v_operator_mode_cycle_back", Mode, "MODE PRÉCÉDENT"),
+        ("v_operator_mode_cycle_forward", Mode, "MODE SUIVANT"),
+        ("v_set_flight_mode", Vtol, "MODE VOL"),
+        ("v_set_guns_mode", Weapons, "MODE ARMES"),
+        ("v_set_mining_mode", Mode, "MODE MINAGE"),
+        ("v_set_quantum_mode", Quantum, "MODE QUANTIQUE"),
+        ("v_set_refuel_mode", Mode, "MODE RAVIT."),
+        ("v_set_salvage_mode", Mode, "MODE RÉCUP."),
+        ("v_set_scan_mode", Ping, "MODE SCAN"),
+        ("v_toggle_docking_request", Gear, "AMARRAGE"),
+        ("v_self_destruct", Noise, "AUTODESTRUCTION"),
+        ("v_atc_request", Ping, "CONTACT ATC"),
+        ("v_atc_loading_area_request", Ping, "ZONE CHARGEMENT"),
+        ("v_toggle_landing_system", Gear, "TRAIN"),
+        ("v_deploy_landing_system", Gear, "SORTIR TRAIN"),
+        ("v_retract_landing_system", Gear, "RENTRER TRAIN"),
+        ("v_vtol", Vtol, "VTOL"),
+        ("v_transform_cycle", Vtol, "TRANSFORMER"),
+        ("v_transform_deploy", Vtol, "DÉPLOYER AILES"),
+        ("v_transform_retract", Vtol, "REPLIER AILES"),
+        ("v_ifcs_command", Cruise, "STABILISATION"),
+        ("v_ifcs_core", Cruise, "IFCS"),
+        ("v_ifcs_gravity_compensation", GForce, "COMP. GRAVITÉ"),
+        ("v_ifcs_gsafe", GForce, "G-SAFE"),
+        ("v_ifcs_toggle_gforce_safety", GForce, "G-SAFE"),
+        ("v_ifcs_proximity_assist", Ping, "ASSIST. PROXIMITÉ"),
+        ("v_ifcs_reset_gmeter_max", GForce, "RAZ G-MAX"),
+        ("v_ifcs_speed_limiter", Cruise, "LIMITEUR"),
+        ("v_ifcs_stability", Cruise, "ASSIST. STABILITÉ"),
+        ("v_ifcs_throttle_set_normal", Engines, "GAZ NORMAUX"),
+        ("v_ifcs_throttle_set_sticky", Engines, "GAZ MAINTENUS"),
+        ("v_ifcs_throttle_swap_mode", Engines, "MODE DES GAZ"),
+        ("v_ifcs_toggle_esp", Target, "ESP"),
+        ("v_ifcs_vector_decoupling", Vtol, "DÉCOUPLÉ"),
+        ("v_ifcs_wind_compensation", Cruise, "COMP. VENT"),
+        ("v_flight_advanced_hud", Generic, "HUD AVANCÉ"),
+        ("v_master_mode_cycle", Mode, "MODE MAÎTRE"),
+        ("v_master_mode_set_nav", Mode, "MODE NAV"),
+        ("v_master_mode_set_scm", Mode, "MODE SCM"),
+        ("v_power_set", Power, "ALIMENTATION"),
+        ("v_power_toggle", Power, "ALIMENTATION"),
+        ("v_power_set_shields", Shields, "BOUCLIERS"),
+        ("v_power_toggle_shields", Shields, "BOUCLIERS"),
+        ("v_power_set_thrusters", Engines, "MOTEURS"),
+        ("v_power_toggle_thrusters", Engines, "MOTEURS"),
+        ("v_power_set_weapons", Weapons, "ALIM. ARMES"),
+        ("v_power_toggle_weapons", Weapons, "ALIM. ARMES"),
+        ("v_toggle_qdrive_engagement", Quantum, "SAUT QUANTIQUE"),
+        ("v_invoke_ping", Ping, "PING"),
+        ("v_scanning_trigger_scan", Ping, "SCAN"),
+        ("v_inc_scan_focus_level", Ping, "ANGLE SCAN +"),
+        ("v_dec_scan_focus_level", Ping, "ANGLE SCAN -"),
+        ("v_target_hail", Generic, "APPELER CIBLE"),
+        ("v_toggle_mining_laser_type", Weapons, "LASER MINAGE"),
+        ("v_mining_use_consumable", Generic, "CONSOMMABLE"),
+        ("v_mining_use_permanent_modifier", Generic, "MODULE MINAGE"),
+        ("v_jettison_volatile_cargo", Decoy, "LARGUER CARGO"),
+        ("v_weapon_gimbals_state_set_locked", Lock, "CARDANS FIXES"),
+        ("v_weapon_gimbals_state_set_unlocked", Target, "CARDANS LIBRES"),
+        ("v_weapon_gimbals_state", Target, "CARDANS"),
+        ("v_weapon_staggered_fire", Weapons, "TIR DÉCALÉ"),
+        ("v_weapon_ui_scale", Weapons, "ZOOM VISÉE"),
+    ]
+};
+
+/// Icon and short label of an action id. Ids missing from [`KEYS`] keep a readable name.
+fn key_meta(id: &str, category: &str) -> (Icon, String) {
     let n = id.to_lowercase();
-    let has = |s: &str| n.contains(s);
-    let (icon, label) = if has("flightready") || has("flight_ready") {
-        (Ready, "PRÊT AU VOL")
-    } else if has("landing") || has("gear") {
-        (Gear, "TRAIN")
-    } else if has("vtol") {
-        (Vtol, "VTOL")
-    } else if has("light_amp") || has("night") {
-        (NightVision, "VISION NOCT.")
-    } else if has("light") {
-        (Lights, "FEUX")
-    } else if has("quantum") {
-        (Quantum, "QUANTUM")
-    } else if has("ping") || has("radar") || has("scan") {
-        (Ping, "PING")
-    } else if has("door") {
-        if has("unlock") {
-            (Unlock, "DÉVERROUILLER")
-        } else if has("lock") {
-            (Lock, "VERROUILLER")
-        } else if has("close") {
-            (DoorClose, "FERMER PORTES")
-        } else {
-            (DoorOpen, "OUVRIR PORTES")
-        }
-    } else if has("shield") {
-        (Shields, "BOUCLIERS")
-    } else if has("master_mode") {
-        if has("scm") {
-            (Mode, "MODE SCM")
-        } else if has("nav") {
-            (Mode, "MODE NAV")
-        } else {
-            (Mode, "MODE")
-        }
-    } else if has("decoy") || has("flare") {
-        (Decoy, "LEURRES")
-    } else if has("noise") || has("chaff") {
-        (Noise, "BROUILLEUR")
-    } else if has("power") && has("weapon") {
-        (Weapons, "ALIM. ARMES")
-    } else if has("power") && has("engine") {
-        (Engines, "MOTEURS")
-    } else if has("power") {
-        (Power, "ALIMENTATION")
-    } else if has("gimbal") {
-        (Target, "GIMBAL")
-    } else if has("weapon") && (has("preset") || has("cycle")) {
-        (Weapons, "PRESET ARMES")
-    } else if has("weapon") {
-        (Weapons, "ARMES")
-    } else if has("cruise") {
-        (Cruise, "CROISIÈRE")
-    } else if has("gmeter") {
-        (GForce, "RAZ G-MAX")
-    } else if has("gsafe") {
-        (GForce, "G-SAFE")
-    } else if has("_esp") {
-        (Target, "ESP")
-    } else {
-        let c = category.to_lowercase();
-        let icon = if c.contains("power") {
-            Power
-        } else if c.contains("weapon") {
-            Weapons
-        } else if c.contains("radar") {
-            Ping
-        } else if c.contains("quantum") {
-            Quantum
-        } else if c.contains("door") {
-            DoorOpen
-        } else if c.contains("countermeasure") {
-            Decoy
-        } else if c.contains("flight") {
-            Vtol
-        } else {
-            Generic
-        };
-        return (icon, humanize(id));
-    };
-    (icon, label.to_string())
+    let known = KEYS
+        .iter()
+        .filter_map(|(start, icon, label)| {
+            let suffix = match n.strip_prefix(start)? {
+                "" | "_toggle" => String::new(),
+                "_on" => " ON".into(),
+                "_off" => " OFF".into(),
+                "_up" => " +".into(),
+                "_down" => " -".into(),
+                r => {
+                    let d = r.trim_start_matches('_');
+                    let number = !d.is_empty() && d.chars().all(|c| c.is_ascii_digit());
+                    number.then(|| format!(" {d}"))?
+                }
+            };
+            Some((start.len(), *icon, format!("{}{suffix}", tr(label))))
+        })
+        .max_by_key(|(len, _, _)| *len);
+    if let Some((_, icon, label)) = known {
+        return (icon, label);
+    }
+    use Icon::*;
+    let c = category.to_lowercase();
+    let has = |s: &str| n.contains(s) || c.contains(s);
+    let icon = [
+        ("weapon", Weapons),
+        ("power", Power),
+        ("shield", Shields),
+        ("quantum", Quantum),
+        ("scan", Ping),
+        ("radar", Ping),
+        ("door", DoorOpen),
+        ("light", Lights),
+        ("gimbal", Target),
+        ("movement", Vtol),
+        ("flight", Vtol),
+    ]
+    .into_iter()
+    .find(|(k, _)| has(k))
+    .map_or(Generic, |(_, i)| i);
+    (icon, humanize(id))
 }
 
 /// "v_toggle_something" -> "TOGGLE SOMETHING".
 fn humanize(id: &str) -> String {
-    let core = id.strip_prefix("v_").unwrap_or(id);
+    let core = ["v_", "emote_"].iter().find_map(|p| id.strip_prefix(p)).unwrap_or(id);
     core.replace('_', " ").trim().to_uppercase()
 }
 
-/// "Vehicle - Doors" -> "PORTES".
+/// Categories of the game in display order (flight essentials first), with their label.
+const CATEGORIES: [(&str, &str); 17] = [
+    ("spaceship_general", "GÉNÉRAL"),
+    ("spaceship_power", "ÉNERGIE"),
+    ("spaceship_movement", "VOL"),
+    ("spaceship_quantum", "QUANTIQUE"),
+    ("lights_controller", "FEUX"),
+    ("seat_general", "POSTE DE PILOTAGE"),
+    ("spaceship_docking", "AMARRAGE"),
+    ("spaceship_radar", "RADAR"),
+    ("spaceship_scanning", "SCAN"),
+    ("spaceship_target_hailing", "COMMUNICATIONS"),
+    ("spaceship_weapons", "ARMES"),
+    ("spaceship_mining", "MINAGE"),
+    ("spaceship_salvage", "RÉCUPÉRATION"),
+    ("player", "PERSONNAGE"),
+    ("player_choice", "INVENTAIRE"),
+    ("player_input_optical_tracking", "VOIX, VR ET TÊTE"),
+    ("player_emotes", "ÉMOTES"),
+];
+
+/// "spaceship_movement" -> "VOL".
 fn cat_label(cat: &str) -> String {
-    let tail = cat.rsplit(" - ").next().unwrap_or(cat).trim();
-    let fr = match tail.to_lowercase().as_str() {
-        "" => "DIVERS",
-        "power" => "ÉNERGIE",
-        "flight" => "VOL",
-        "master modes" => "MODES MAÎTRES",
-        "quantum" => "QUANTIQUE",
-        "general" => "GÉNÉRAL",
-        "doors" => "PORTES",
-        "radar" => "RADAR",
-        "weapons" => "ARMES",
-        "countermeasures" => "CONTRE-MESURES",
-        _ => return tail.to_uppercase(),
-    };
-    fr.to_string()
+    match CATEGORIES.iter().find(|(id, _)| *id == cat) {
+        Some((_, label)) => tr(label).to_string(),
+        None if cat.is_empty() => tr("DIVERS").to_string(),
+        None => tr_dyn(cat).replace('_', " ").to_uppercase(),
+    }
 }
 
-/// Display order of the known categories (flight essentials first); unknown ones go last.
+/// Display order of the known categories; unknown ones go last.
 fn cat_rank(cat: &str) -> usize {
-    const ORDER: [&str; 9] =
-        ["power", "flight", "quantum", "master modes", "general", "doors", "radar", "weapons", "countermeasures"];
-    let tail = cat.rsplit(" - ").next().unwrap_or(cat).trim().to_lowercase();
-    ORDER.iter().position(|o| *o == tail).unwrap_or(ORDER.len())
+    CATEGORIES.iter().position(|(id, _)| *id == cat).unwrap_or(CATEGORIES.len())
 }
 
 fn cat_color(idx: usize) -> Color32 {
-    [theme::PRIMARY, theme::ACCENT, theme::SHIELD][idx % 3]
+    [theme::primary(), theme::accent(), theme::shield()][idx % 3]
 }
 
 /// Lays out text no wider than `max_w`: shrinks the font, then truncates with an ellipsis.
@@ -1246,6 +1394,31 @@ fn plan_deck(counts: &[usize], width: f32, key: Vec2, rows: usize) -> DeckPlan {
     DeckPlan { blocks, key, height: y + band_h }
 }
 
+/// Cuts groups at the end of a band so that no band is left half empty.
+/// Returns the parts in order: (group, first item, item count).
+fn split_groups(counts: &[usize], width: f32, key_w: f32, rows: usize) -> Vec<(usize, usize, usize)> {
+    let mut parts = Vec::new();
+    let mut x = 0.0_f32;
+    for (g, &n) in counts.iter().enumerate() {
+        let mut start = 0;
+        while start < n {
+            let room = ((width + 0.5 - x + DECK_GAP) / (key_w + DECK_GAP)).floor().max(0.0) as usize;
+            // A lone column of a long group looks lost at the end of a band.
+            let cols = (n - start).div_ceil(rows);
+            if x > 0.0 && room < cols.min(2) {
+                x = 0.0;
+                continue;
+            }
+            let cols = cols.min(room.max(1));
+            let len = (cols * rows).min(n - start);
+            parts.push((g, start, len));
+            start += len;
+            x += cols as f32 * (key_w + DECK_GAP) - DECK_GAP + GROUP_GAP;
+        }
+    }
+    parts
+}
+
 /// Picks the biggest key size that fits the area without scrolling (or the smallest one, scrolled).
 fn choose_plan(counts: &[usize], area: Vec2, wide: bool) -> DeckPlan {
     let (max_s, min_s) = if wide { (184.0, 120.0) } else { (170.0, 120.0) };
@@ -1311,29 +1484,29 @@ fn deck_top_bar(ui: &mut Ui, st: &mut ActionsUi) -> bool {
     ui.spacing_mut().item_spacing.x = 14.0;
     {
         let p = ui.painter();
-        theme::horizontal_gradient(p, rect, alpha(theme::PRIMARY, 0.10), Color32::TRANSPARENT);
-        p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, alpha(theme::LINE_BRIGHT, 0.6)));
-        p.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(4.0, rect.height())), 0.0, theme::PRIMARY);
+        theme::horizontal_gradient(p, rect, alpha(theme::primary(), 0.10), Color32::TRANSPARENT);
+        p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, alpha(theme::line_bright(), 0.6)));
+        p.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(4.0, rect.height())), 0.0, theme::primary());
     }
     ui.add_space(10.0);
     ui.label(
-        RichText::new("DECK DE COMMANDES")
+        RichText::new(tr("DECK DE COMMANDES"))
             .font(theme::font_display(17.0))
-            .color(theme::TEXT_BRIGHT)
+            .color(theme::text_bright())
             .extra_letter_spacing(1.5),
     );
-    ui.label(RichText::new("ACT-DECK").font(theme::font_mono(13.0)).color(alpha(theme::PRIMARY, 0.7)));
+    ui.label(RichText::new("ACT-DECK").font(theme::font_mono(13.0)).color(alpha(theme::primary(), 0.7)));
     if !st.actions.is_empty() {
         let cats: HashSet<&str> = st.actions.iter().map(|a| a.category.as_str()).collect();
         let holds = st.actions.iter().filter(|a| a.holdable).count();
         ui.add_space(10.0);
         for (n, cap, c) in [
-            (st.actions.len(), "ACTIONS", theme::PRIMARY),
-            (cats.len(), "CATÉGORIES", theme::ACCENT),
-            (holds, "MAINTIEN", theme::VIOLET),
+            (st.actions.len(), "ACTIONS", theme::primary()),
+            (cats.len(), tr("CATÉGORIES"), theme::accent()),
+            (holds, tr("MAINTIEN"), theme::violet()),
         ] {
             ui.label(RichText::new(n.to_string()).font(theme::font_mono(20.0)).color(c));
-            ui.label(RichText::new(cap).font(theme::font_bold(13.0)).color(theme::MUTED).extra_letter_spacing(1.0));
+            ui.label(RichText::new(cap).font(theme::font_bold(13.0)).color(theme::muted()).extra_letter_spacing(1.0));
             ui.add_space(6.0);
         }
         // Last result.
@@ -1342,21 +1515,21 @@ fn deck_top_bar(ui: &mut Ui, st: &mut ActionsUi) -> bool {
             if age < 30.0 {
                 let a = if age < FLASH_SECS { 1.0 } else { 0.75 };
                 ui.add_space(10.0);
-                ui.label(RichText::new("DERNIÈRE").font(theme::font_bold(13.0)).color(theme::MUTED).extra_letter_spacing(1.0));
+                ui.label(RichText::new(tr("DERNIÈRE")).font(theme::font_bold(13.0)).color(theme::muted()).extra_letter_spacing(1.0));
                 let cat = st.actions.iter().find(|x| &x.action_name == name).map(|x| x.category.as_str()).unwrap_or("");
-                ui.label(RichText::new(key_meta(name, cat).1).font(theme::font_bold(16.0)).color(alpha(theme::TEXT_BRIGHT, a)));
+                ui.label(RichText::new(key_meta(name, cat).1).font(theme::font_bold(16.0)).color(alpha(theme::text_bright(), a)));
                 ui.label(RichText::new(*txt).font(theme::font_bold(16.0)).color(alpha(*c, a)));
             }
         }
     }
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let label = if st.actions.is_empty() { "Charger" } else { "Recharger" };
-        if big_button(ui, label, theme::PRIMARY, !st.loading).clicked() {
+        let label = if st.actions.is_empty() { tr("Charger") } else { tr("Recharger") };
+        if big_button(ui, label, theme::primary(), !st.loading).clicked() {
             do_load = true;
         }
         if !st.actions.is_empty() {
-            let (label, c) = if st.edit_favorites { ("Terminer", theme::GOOD) } else { ("Favoris", theme::WARN) };
+            let (label, c) = if st.edit_favorites { (tr("Terminer"), theme::good()) } else { (tr("Favoris"), theme::warn()) };
             if big_button(ui, label, c, true).clicked() {
                 st.edit_favorites = !st.edit_favorites;
             }
@@ -1364,21 +1537,21 @@ fn deck_top_bar(ui: &mut Ui, st: &mut ActionsUi) -> bool {
         ui.add_space(8.0);
         if st.edit_favorites {
             ui.label(
-                RichText::new("TOUCHEZ LES ACTIONS À ÉPINGLER · AUCUNE N'EST ENVOYÉE")
+                RichText::new(tr("TOUCHEZ LES ACTIONS À ÉPINGLER · AUCUNE N'EST ENVOYÉE"))
                     .font(theme::font_bold(15.0))
-                    .color(theme::WARN),
+                    .color(theme::warn()),
             );
             return;
         }
-        widgets::pill(ui, "Game Telemetry Actions = Oui", theme::ACCENT);
-        ui.label(RichText::new("REQUIS").font(theme::font_bold(13.0)).color(theme::MUTED).extra_letter_spacing(1.0));
+        widgets::pill(ui, tr("Game Telemetry Actions = Oui"), theme::accent());
+        ui.label(RichText::new(tr("REQUIS")).font(theme::font_bold(13.0)).color(theme::muted()).extra_letter_spacing(1.0));
         if st.loading && !st.actions.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("SYNCHRO…").font(theme::font_bold(13.0)).color(theme::WARN));
-            scan_loader(ui, 120.0, theme::WARN);
+            ui.label(RichText::new(tr("SYNCHRO…")).font(theme::font_bold(13.0)).color(theme::warn()));
+            scan_loader(ui, 120.0, theme::warn());
         } else if let (Some(e), false) = (&st.error, st.actions.is_empty()) {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(format!("Échec du rechargement : {e}")).color(theme::BAD)).truncate());
+            ui.add(egui::Label::new(RichText::new(trf!("Échec du rechargement : {e}", "Reload failed: {e}")).color(theme::bad())).truncate());
         }
     });
     do_load
@@ -1401,20 +1574,29 @@ fn deck_grid(ui: &mut Ui, st: &mut ActionsUi) -> Option<(String, Option<u32>)> {
     }
     let counts: Vec<usize> = groups.iter().map(|(_, l)| l.len()).collect();
     let area = Vec2::new(ui.available_width() - 4.0, ui.available_height() - 2.0);
-    let plan = choose_plan(&counts, area, widgets::is_wide(ui));
+    let wide = widgets::is_wide(ui);
+    let mut plan = choose_plan(&counts, area, wide);
+    let mut parts: Vec<_> = counts.iter().enumerate().map(|(g, n)| (g, 0, *n)).collect();
+    if wide && plan.height > area.y {
+        let rows = plan.blocks.iter().map(|b| b.2).max().unwrap_or(1);
+        parts = split_groups(&counts, area.x, plan.key.x, rows);
+        plan = plan_deck(&parts.iter().map(|p| p.2).collect::<Vec<_>>(), area.x, plan.key, rows);
+    }
 
     let mut fire = None;
     let mut draw = |ui: &mut Ui, st: &mut ActionsUi| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(area.x, plan.height), Sense::hover());
         let key = plan.key;
-        for (gi, ((cat, list), (origin, cols, rows))) in groups.iter().zip(&plan.blocks).enumerate() {
+        for (&(gi, start, len), (origin, cols, rows)) in parts.iter().zip(&plan.blocks) {
+            let (cat, all) = &groups[gi];
+            let list = &all[start..start + len];
             let color = match gi {
-                0 if has_fav => theme::WARN,
+                0 if has_fav => theme::warn(),
                 _ => cat_color(gi - usize::from(has_fav)),
             };
             let o = rect.left_top() + *origin;
             let bw = *cols as f32 * (key.x + DECK_GAP) - DECK_GAP;
-            deck_group_header(ui, Rect::from_min_size(o, Vec2::new(bw, HEAD_H - 8.0)), cat, list.len(), color);
+            deck_group_header(ui, Rect::from_min_size(o, Vec2::new(bw, HEAD_H - 8.0)), cat, all.len(), color);
             for (i, a) in list.iter().enumerate() {
                 // Column-major fill: groups read top to bottom, then left to right.
                 let (c, r) = (i / rows, i % rows);
@@ -1452,11 +1634,11 @@ fn deck_group_header(ui: &Ui, rect: Rect, cat: &str, n: usize, color: Color32) {
     let max_w = cnt.left() - rect.left() - 24.0;
     // Orbitron draws "0" like a slashed O: digits get the bold face instead.
     let g = if label.chars().any(|c| c.is_ascii_digit()) {
-        fit_galley(p, &label, theme::font_bold, 16.0, 12.0, max_w, theme::TEXT_BRIGHT)
+        fit_galley(p, &label, theme::font_bold, 16.0, 12.0, max_w, theme::text_bright())
     } else {
-        fit_galley(p, &label, theme::font_display, 13.0, 10.0, max_w, theme::TEXT_BRIGHT)
+        fit_galley(p, &label, theme::font_display, 13.0, 10.0, max_w, theme::text_bright())
     };
-    p.galley(Pos2::new(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, theme::TEXT_BRIGHT);
+    p.galley(Pos2::new(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, theme::text_bright());
 }
 
 /// One touch key. Returns `Some((name, hold))` when tapped.
@@ -1516,7 +1698,7 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
     let pts = widgets::chamfer(rect, cut);
     let fresh = flash.map(|(e, _, c)| (c, (1.0 - e / FLASH_SECS).max(0.0)));
     let state_col = if busy {
-        theme::WARN
+        theme::warn()
     } else if let Some((_, _, c)) = flash {
         c
     } else {
@@ -1538,7 +1720,7 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
         p.add(Shape::closed_line(g, Stroke::new(2.0, alpha(state_col, glow))));
     }
     // Body.
-    let body = Color32::from_rgba_premultiplied(5, 12, 22, 235);
+    let body = theme::dark(5, 12, 22, 235);
     p.add(Shape::convex_polygon(pts.clone(), body, Stroke::NONE));
     let tint = if pressed {
         0.34
@@ -1570,24 +1752,24 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
     // Sending: a comet running around the key.
     if busy {
         let run = perimeter_run(&pts, (t * 0.9).fract() as f32, 0.22);
-        p.add(Shape::line(run, Stroke::new(3.0, theme::WARN)));
+        p.add(Shape::line(run, Stroke::new(3.0, theme::warn())));
     }
 
     // Status LED (top-left, inside the cut).
     let led_c = rect.left_top() + Vec2::new(cut + 10.0, 14.0);
-    let led_col = if busy { alpha(theme::WARN, 0.4 + 0.6 * pulse) } else { flash.map(|(_, _, c)| c).unwrap_or(theme::OFF) };
+    let led_col = if busy { alpha(theme::warn(), 0.4 + 0.6 * pulse) } else { flash.map(|(_, _, c)| c).unwrap_or(theme::off()) };
     p.circle_filled(led_c, 7.0, alpha(led_col, 0.2));
     p.circle_filled(led_c, 4.0, led_col);
 
     let fav = st.is_favorite(name);
     if fav || st.edit_favorites {
-        paint_star(p, led_c + Vec2::new(20.0, 0.0), 8.0, fav, theme::WARN);
+        paint_star(p, led_c + Vec2::new(20.0, 0.0), 8.0, fav, theme::warn());
     }
 
     // Icon + label + footer.
     let (icon, label) = key_meta(name, &a.category);
     let h = rect.height();
-    let icon_col = if pressed { theme::TEXT_BRIGHT } else if let Some((c, f)) = fresh.filter(|(_, f)| *f > 0.0) { color.lerp_to_gamma(c, f) } else { color };
+    let icon_col = if pressed { theme::text_bright() } else if let Some((c, f)) = fresh.filter(|(_, f)| *f > 0.0) { color.lerp_to_gamma(c, f) } else { color };
     // Holdable keys: icon shifted left so the hold chip keeps its corner.
     let icon_x = chip.map(|c| (rect.left() + c.left()) / 2.0 + 4.0).unwrap_or(rect.center().x);
     let icon_c = Pos2::new(icon_x, rect.top() + h * 0.38);
@@ -1595,8 +1777,8 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
     p.circle_filled(icon_c, icon_s * 0.62, alpha(icon_col, 0.05));
     paint_icon(p, icon, icon_c, icon_s, icon_col);
     let max_w = rect.width() - 20.0;
-    let g = fit_galley(p, &label, theme::font_bold, (h * 0.12).clamp(15.0, 22.0), 12.0, max_w, theme::TEXT_BRIGHT);
-    paint_centered(p, g, Pos2::new(rect.center().x, rect.top() + h * 0.70), theme::TEXT_BRIGHT);
+    let g = fit_galley(p, &label, theme::font_bold, (h * 0.12).clamp(15.0, 22.0), 12.0, max_w, theme::text_bright());
+    paint_centered(p, g, Pos2::new(rect.center().x, rect.top() + h * 0.70), theme::text_bright());
 
     let foot_y = rect.bottom() - h * 0.12;
     if busy {
@@ -1604,9 +1786,9 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
         p.text(
             Pos2::new(rect.center().x - 26.0, foot_y),
             Align2::LEFT_CENTER,
-            format!("ENVOI{dots}"),
+            trf!("ENVOI{dots}", "SENDING{dots}"),
             theme::font_bold(15.0),
-            theme::WARN,
+            theme::warn(),
         );
     } else if let Some((e, txt, c)) = flash {
         let fade = if e > STATUS_SECS - 1.0 { STATUS_SECS - e } else { 1.0 };
@@ -1615,8 +1797,8 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
         let g = fit_galley(p, txt, theme::font_bold, 15.0, 11.0, band.width() - 8.0, c);
         paint_centered(p, g, band.center(), alpha(c, fade));
     } else {
-        let g = fit_galley(p, name, theme::font_mono, 11.5, 9.0, max_w - 12.0, theme::MUTED);
-        paint_centered(p, g, Pos2::new(rect.center().x, foot_y), alpha(theme::MUTED, 0.85));
+        let g = fit_galley(p, name, theme::font_mono, 11.5, 9.0, max_w - 12.0, theme::muted());
+        paint_centered(p, g, Pos2::new(rect.center().x, foot_y), alpha(theme::muted(), 0.85));
     }
 
     // Hold chip (top-right): "MAINTIEN" + duration, tap to cycle.
@@ -1625,25 +1807,25 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
         let on = v > 0;
         let cpts = widgets::chamfer(cr, 8.0);
         let fill = if chip_down {
-            alpha(theme::VIOLET, 0.45)
+            alpha(theme::violet(), 0.45)
         } else if on {
-            alpha(theme::VIOLET, 0.26)
+            alpha(theme::violet(), 0.26)
         } else if cresp.hovered() {
-            alpha(theme::VIOLET, 0.16)
+            alpha(theme::violet(), 0.16)
         } else {
-            alpha(theme::VIOLET, 0.08)
+            alpha(theme::violet(), 0.08)
         };
         p.add(Shape::convex_polygon(cpts.clone(), fill, Stroke::NONE));
-        p.add(Shape::closed_line(cpts, Stroke::new(1.2, alpha(theme::VIOLET, if on { 1.0 } else { 0.7 }))));
+        p.add(Shape::closed_line(cpts, Stroke::new(1.2, alpha(theme::violet(), if on { 1.0 } else { 0.7 }))));
         p.text(
             Pos2::new(cr.center().x, cr.top() + 11.0),
             Align2::CENTER_CENTER,
-            "MAINTIEN",
+            tr("MAINTIEN"),
             theme::font_bold(11.5),
-            alpha(theme::VIOLET, 0.9),
+            alpha(theme::violet(), 0.9),
         );
         let txt = match v {
-            0 => "IMPULSION".to_string(),
+            0 => tr("IMPULSION").to_string(),
             v if v % 1000 == 0 => format!("{} s", v / 1000),
             v => format!("{:.1} s", v as f32 / 1000.0),
         };
@@ -1652,7 +1834,7 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
             Align2::CENTER_CENTER,
             txt,
             theme::font_mono(if on { 17.0 } else { 13.0 }),
-            if on { theme::TEXT_BRIGHT } else { theme::VIOLET },
+            if on { theme::text_bright() } else { theme::violet() },
         );
         // Step segments: which of the durations is selected.
         let n = HOLD_STEPS.len() - 1;
@@ -1660,7 +1842,7 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
         for k in 0..n {
             let sel = HOLD_STEPS[k + 1] <= v && v > 0;
             let r = Rect::from_min_size(Pos2::new(cr.left() + 10.0 + k as f32 * (sw + 3.0), cr.bottom() - 7.0), Vec2::new(sw, 3.0));
-            p.rect_filled(r, 0.0, alpha(theme::VIOLET, if sel { 1.0 } else { 0.25 }));
+            p.rect_filled(r, 0.0, alpha(theme::violet(), if sel { 1.0 } else { 0.25 }));
         }
     }
     fire
@@ -1690,7 +1872,7 @@ fn deck_empty(ui: &mut Ui, st: &ActionsUi) -> bool {
                 let kr = Rect::from_min_size(Pos2::new(ox + c as f32 * (gk + DECK_GAP), oy + r as f32 * (gk + DECK_GAP)), Vec2::splat(gk));
                 let d = (c as f32 - scan).abs();
                 let a = 0.07 + 0.12 * (1.0 - d / 3.0).max(0.0);
-                p.add(Shape::closed_line(widgets::chamfer(kr, 14.0), Stroke::new(1.0, alpha(theme::LINE_BRIGHT, a))));
+                p.add(Shape::closed_line(widgets::chamfer(kr, 14.0), Stroke::new(1.0, alpha(theme::line_bright(), a))));
             }
         }
 
@@ -1717,7 +1899,7 @@ fn deck_empty(ui: &mut Ui, st: &ActionsUi) -> bool {
 
         // Backplates for readability.
         for r in [info_r, req_r] {
-            p.extend(widgets::paint_plate(r, 14.0, Color32::from_rgba_premultiplied(4, 10, 19, 225), theme::LINE, theme::PRIMARY_DIM));
+            p.extend(widgets::paint_plate(r, 14.0, theme::dark(4, 10, 19, 225), theme::line(), theme::primary_dim()));
         }
 
         // ---- big key
@@ -1732,18 +1914,18 @@ fn deck_empty(ui: &mut Ui, st: &ActionsUi) -> bool {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let col = if st.loading {
-            theme::WARN
+            theme::warn()
         } else if st.error.is_some() {
-            theme::BAD
+            theme::bad()
         } else {
-            theme::PRIMARY
+            theme::primary()
         };
         let pts = widgets::chamfer(key_r, 30.0);
         let pulse = theme::pulse(t, 0.6);
         let g = widgets::chamfer(key_r.expand(6.0), 33.0);
         p.add(Shape::closed_line(g.clone(), Stroke::new(12.0, alpha(col, if pressed { 0.3 } else { 0.06 + 0.08 * pulse }))));
         p.add(Shape::closed_line(g, Stroke::new(1.5, alpha(col, 0.35 + 0.3 * pulse))));
-        p.add(Shape::convex_polygon(pts.clone(), Color32::from_rgba_premultiplied(5, 12, 22, 240), Stroke::NONE));
+        p.add(Shape::convex_polygon(pts.clone(), theme::dark(5, 12, 22, 240), Stroke::NONE));
         p.add(Shape::convex_polygon(pts.clone(), alpha(col, if pressed { 0.36 } else if hovered { 0.16 } else { 0.08 }), Stroke::NONE));
         p.add(Shape::closed_line(pts.clone(), Stroke::new(2.0, col)));
         p.add(Shape::line_segment([pts[5], pts[0]], Stroke::new(5.0, col)));
@@ -1769,29 +1951,29 @@ fn deck_empty(ui: &mut Ui, st: &ActionsUi) -> bool {
                 .iter()
                 .map(|(x, y)| ic + Vec2::new(x * k, y * k))
                 .collect();
-            p.add(Shape::closed_line(bolt.clone(), Stroke::new(8.0, alpha(theme::ACCENT, 0.15 + 0.15 * pulse))));
-            p.add(Shape::closed_line(bolt, Stroke::new(2.5, theme::ACCENT)));
+            p.add(Shape::closed_line(bolt.clone(), Stroke::new(8.0, alpha(theme::accent(), 0.15 + 0.15 * pulse))));
+            p.add(Shape::closed_line(bolt, Stroke::new(2.5, theme::accent())));
         }
         let (l1, l2) = if st.loading {
-            ("CHARGEMENT…", "interrogation du jeu")
+            (tr("CHARGEMENT…"), tr("interrogation du jeu"))
         } else if st.error.is_some() {
-            ("RÉESSAYER", "toucher pour relancer")
+            (tr("RÉESSAYER"), tr("toucher pour relancer"))
         } else {
-            ("CHARGER LES ACTIONS", "toucher pour interroger le jeu")
+            (tr("CHARGER LES ACTIONS"), tr("toucher pour interroger le jeu"))
         };
         p.text(
             Pos2::new(key_r.center().x, key_r.top() + key_r.height() * 0.76),
             Align2::CENTER_CENTER,
             l1,
             theme::font_display(24.0),
-            if hovered { theme::TEXT_BRIGHT } else { col },
+            if hovered { theme::text_bright() } else { col },
         );
         p.text(
             Pos2::new(key_r.center().x, key_r.top() + key_r.height() * 0.76 + 32.0),
             Align2::CENTER_CENTER,
             l2.to_uppercase(),
             theme::font_bold(15.0),
-            theme::MUTED,
+            theme::muted(),
         );
 
         // ---- info zone
@@ -1799,36 +1981,36 @@ fn deck_empty(ui: &mut Ui, st: &ActionsUi) -> bool {
         let wrap = info_r.width() - 64.0;
         let mut y = info_r.top() + 36.0;
         let (title, tcol) = if st.loading {
-            (format!("TRANSMISSION EN COURS{}", ".".repeat(((t * 3.0) as usize) % 4)), theme::WARN)
+            (trf!("TRANSMISSION EN COURS{}", "TRANSMITTING{}", ".".repeat(((t * 3.0) as usize) % 4)), theme::warn())
         } else if st.error.is_some() {
-            ("LIAISON IMPOSSIBLE".to_string(), theme::BAD)
+            (tr("LIAISON IMPOSSIBLE").to_string(), theme::bad())
         } else {
-            ("AUCUNE ACTION CHARGÉE".to_string(), theme::TEXT_BRIGHT)
+            (tr("AUCUNE ACTION CHARGÉE").to_string(), theme::text_bright())
         };
-        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "ÉTAT DU DECK", theme::font_bold(14.0), alpha(theme::PRIMARY, 0.8));
+        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, tr("ÉTAT DU DECK"), theme::font_bold(14.0), alpha(theme::primary(), 0.8));
         y += 36.0;
         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, title, theme::font_display(24.0), tcol);
         y += 40.0;
         let msg = if st.loading {
-            "Récupération de la liste des actions déclenchables auprès du jeu. Les touches apparaîtront ici, \
-             groupées par catégorie."
+            tr("Récupération de la liste des actions déclenchables auprès du jeu. Les touches apparaîtront ici, \
+             groupées par catégorie.")
         } else if st.error.is_some() {
-            "Le jeu n'a pas répondu à la demande. Vérifiez qu'il est lancé, que la liaison télémétrie est \
-             active et que les actions de jeu sont autorisées."
+            tr("Le jeu n'a pas répondu à la demande. Vérifiez qu'il est lancé, que la liaison télémétrie est \
+             active et que les actions de jeu sont autorisées.")
         } else {
-            "Touchez « Charger les actions » pour interroger le jeu : chaque action déclenchable devient une \
-             grande touche, prête à être utilisée en vol."
+            tr("Touchez « Charger les actions » pour interroger le jeu : chaque action déclenchable devient une \
+             grande touche, prête à être utilisée en vol.")
         };
-        let g = p.layout(msg.to_string(), theme::font_body(19.0), theme::TEXT, wrap);
+        let g = p.layout(msg.to_string(), theme::font_body(19.0), theme::text(), wrap);
         let gh = g.size().y;
-        p.galley(Pos2::new(x, y - 10.0), g, theme::TEXT);
+        p.galley(Pos2::new(x, y - 10.0), g, theme::text());
         y += gh + 8.0;
         if let Some(e) = &st.error {
-            let g = p.layout(e.clone(), theme::font_mono(15.0), theme::BAD, wrap - 24.0);
+            let g = p.layout(e.clone(), theme::font_mono(15.0), theme::bad(), wrap - 24.0);
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(wrap, g.size().y + 16.0));
-            p.rect_filled(r, 0.0, alpha(theme::BAD, 0.08));
-            p.rect_filled(Rect::from_min_size(r.left_top(), Vec2::new(3.0, r.height())), 0.0, theme::BAD);
-            p.galley(Pos2::new(x + 14.0, y + 8.0), g, theme::BAD);
+            p.rect_filled(r, 0.0, alpha(theme::bad(), 0.08));
+            p.rect_filled(Rect::from_min_size(r.left_top(), Vec2::new(3.0, r.height())), 0.0, theme::bad());
+            p.galley(Pos2::new(x + 14.0, y + 8.0), g, theme::bad());
         } else if st.loading {
             let w = wrap.min(520.0);
             let n = (w / 12.0) as usize;
@@ -1838,7 +2020,7 @@ fn deck_empty(ui: &mut Ui, st: &ActionsUi) -> bool {
                 let a = if (0.0..8.0).contains(&d) { 1.0 - d as f32 / 8.0 } else { 0.0 };
                 let bx = x + i as f32 * 12.0;
                 let pts = vec![Pos2::new(bx, y + 14.0), Pos2::new(bx + 4.0, y), Pos2::new(bx + 10.0, y), Pos2::new(bx + 6.0, y + 14.0)];
-                p.add(Shape::convex_polygon(pts, theme::OFF.lerp_to_gamma(theme::WARN, a), Stroke::NONE));
+                p.add(Shape::convex_polygon(pts, theme::off().lerp_to_gamma(theme::warn(), a), Stroke::NONE));
             }
         }
 
@@ -1846,29 +2028,29 @@ fn deck_empty(ui: &mut Ui, st: &ActionsUi) -> bool {
         let x = req_r.left() + 32.0;
         let w = req_r.width() - 64.0;
         let mut y = req_r.top() + 36.0;
-        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "PRÉREQUIS", theme::font_bold(14.0), alpha(theme::ACCENT, 0.9));
+        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, tr("PRÉREQUIS"), theme::font_bold(14.0), alpha(theme::accent(), 0.9));
         y += 30.0;
         let steps: [(&str, &str); 3] = [
-            ("JEU LANCÉ ET CONNECTÉ", "Star Citizen en cours, personnage en jeu"),
-            ("LIAISON TÉLÉMÉTRIE ACTIVE", "Connexion établie dans l'onglet Réglages"),
-            ("GAME TELEMETRY ACTIONS = OUI", "Options > Comms, FOIP, VR & Head Tracking"),
+            (tr("JEU LANCÉ ET CONNECTÉ"), tr("Star Citizen en cours, personnage en jeu")),
+            (tr("LIAISON TÉLÉMÉTRIE ACTIVE"), tr("Connexion établie dans l'onglet Réglages")),
+            (tr("GAME TELEMETRY ACTIONS = OUI"), "Options > Comms, FOIP, VR & Head Tracking"),
         ];
         let sh = ((req_r.bottom() - 56.0 - y) / 3.0 - 10.0).clamp(46.0, 70.0);
         for (k, (a, b)) in steps.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, sh));
-            let c = if k == 2 { theme::ACCENT } else { theme::PRIMARY };
+            let c = if k == 2 { theme::accent() } else { theme::primary() };
             p.extend(widgets::paint_plate(r, 10.0, alpha(c, 0.06), alpha(c, 0.4), c));
             p.text(Pos2::new(r.left() + 26.0, r.center().y), Align2::CENTER_CENTER, format!("{}", k + 1), theme::font_mono(24.0), c);
-            p.text(Pos2::new(r.left() + 54.0, r.center().y - 10.0), Align2::LEFT_CENTER, *a, theme::font_bold(18.0), theme::TEXT_BRIGHT);
-            p.text(Pos2::new(r.left() + 54.0, r.center().y + 12.0), Align2::LEFT_CENTER, *b, theme::font_body(15.0), theme::MUTED);
+            p.text(Pos2::new(r.left() + 54.0, r.center().y - 10.0), Align2::LEFT_CENTER, *a, theme::font_bold(18.0), theme::text_bright());
+            p.text(Pos2::new(r.left() + 54.0, r.center().y + 12.0), Align2::LEFT_CENTER, *b, theme::font_body(15.0), theme::muted());
             y += sh + 10.0;
         }
         p.text(
             Pos2::new(x, req_r.bottom() - 30.0),
             Align2::LEFT_CENTER,
-            "Les actions de combat sont exclues par le jeu.",
+            tr("Les actions de combat sont exclues par le jeu."),
             theme::font_body(15.5),
-            alpha(theme::BAD, 0.85),
+            alpha(theme::bad(), 0.85),
         );
     };
     if h <= avail.y {
@@ -1949,5 +2131,49 @@ mod tests {
         let (fav, rest) = st.split_favorites(list);
         assert_eq!(fav.iter().map(|x| x.action_name.as_str()).collect::<Vec<_>>(), [a.as_str(), b.as_str()]);
         assert_eq!(rest.len(), n - 2);
+    }
+
+    #[test]
+    fn deck_bands_are_filled_and_keep_every_key() {
+        let counts = [28, 2, 10, 45, 1, 31, 7, 60];
+        let (w, key, rows) = (2520.0, 120.0, 4);
+        let parts = split_groups(&counts, w, key, rows);
+        for (g, n) in counts.iter().enumerate() {
+            let mine: Vec<_> = parts.iter().filter(|p| p.0 == g).collect();
+            assert_eq!(mine.iter().map(|p| p.2).sum::<usize>(), *n);
+            assert!(mine.windows(2).all(|w| w[0].1 + w[0].2 == w[1].1));
+        }
+        let plan = plan_deck(&parts.iter().map(|p| p.2).collect::<Vec<_>>(), w, Vec2::splat(key), rows);
+        let mut ends: BTreeMap<i32, f32> = BTreeMap::new();
+        for (o, cols, r) in &plan.blocks {
+            assert!(*r <= rows);
+            let end = o.x + *cols as f32 * (key + DECK_GAP) - DECK_GAP;
+            assert!(end <= w + 0.5);
+            ends.insert(o.y as i32, end);
+        }
+        let last = *ends.keys().last().unwrap();
+        assert!(ends.iter().all(|(y, e)| *y == last || w - e < 3.0 * (key + DECK_GAP)), "{ends:?}");
+    }
+
+    #[test]
+    fn labels_are_translated_and_match_the_game() {
+        use sc_core::i18n::has_translation;
+        for label in KEYS.iter().map(|k| k.2).chain(CATEGORIES.iter().map(|c| c.1)) {
+            assert!(has_translation(label), "{label}");
+        }
+        let list = sc_mock::actions::triggerable_actions();
+        for a in &list {
+            assert!(CATEGORIES.iter().any(|(id, _)| *id == a.category), "{}", a.category);
+        }
+        for (start, _, _) in KEYS {
+            assert!(list.iter().any(|a| a.action_name.to_lowercase().starts_with(start)), "{start}");
+        }
+        let label = |id: &str| key_meta(id, "").1;
+        assert_eq!(label("v_lights"), "FEUX");
+        assert_eq!(label("v_lights_on"), "FEUX ON");
+        assert_eq!(label("v_power_set_shields_off"), "BOUCLIERS OFF");
+        assert_eq!(label("v_enter_remote_turret_2"), "TOURELLE 2");
+        assert_eq!(label("v_ifcs_speed_limiter_up"), "LIMITEUR +");
+        assert_eq!(label("v_something_new"), "SOMETHING NEW");
     }
 }

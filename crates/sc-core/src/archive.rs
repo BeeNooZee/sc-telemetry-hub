@@ -6,7 +6,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::SessionSummary;
+use crate::{SessionSummary, VehicleStats};
 
 /// Shorter sessions are not worth keeping.
 pub const MIN_SESSION_S: f64 = 60.0;
@@ -49,6 +49,57 @@ impl HistoryTotals {
         }
         t
     }
+}
+
+/// Everything done with one vehicle over a set of sessions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VehicleTotals {
+    pub stats: VehicleStats,
+    pub sessions: u32,
+    pub last_used: Option<chrono::DateTime<chrono::Local>>,
+}
+
+/// One sheet per vehicle, the most flown first. Sessions saved before the per-vehicle
+/// detail existed only count as a session.
+pub fn vehicle_totals<'a>(sessions: impl IntoIterator<Item = &'a SessionSummary>) -> Vec<VehicleTotals> {
+    let mut out: Vec<VehicleTotals> = Vec::new();
+    for s in sessions {
+        let bare = |n: &String| VehicleStats { name: n.clone(), ..Default::default() };
+        let missing = s.vehicles_used.iter().filter(|n| !s.vehicles.iter().any(|v| v.name == **n)).map(bare);
+        for v in s.vehicles.iter().cloned().chain(missing) {
+            let i = out.iter().position(|t| t.stats.name == v.name).unwrap_or_else(|| {
+                let stats = VehicleStats { name: v.name.clone(), ..Default::default() };
+                out.push(VehicleTotals { stats, ..Default::default() });
+                out.len() - 1
+            });
+            let t = &mut out[i];
+            t.sessions += 1;
+            t.last_used = t.last_used.max(s.started_at);
+            let o = &mut t.stats;
+            if !v.manufacturer.is_empty() {
+                o.manufacturer = v.manufacturer;
+            }
+            o.time_s += v.time_s;
+            o.quantum_s += v.quantum_s;
+            o.distance_m += v.distance_m;
+            o.max_speed = o.max_speed.max(v.max_speed);
+            o.max_g = o.max_g.max(v.max_g);
+            o.quantum_jumps += v.quantum_jumps;
+            o.landings += v.landings;
+            o.deaths += v.deaths;
+        }
+    }
+    out.sort_by(|a, b| b.stats.time_s.total_cmp(&a.stats.time_s).then_with(|| b.sessions.cmp(&a.sessions)));
+    out
+}
+
+/// Seconds of play left to reach `goal` at `per_hour`; None when it is not getting closer.
+pub fn goal_eta_s(balance: i64, goal: i64, per_hour: f64) -> Option<f64> {
+    let left = (goal - balance) as f64;
+    if left <= 0.0 {
+        return Some(0.0);
+    }
+    (per_hour > 0.0).then(|| left / per_hour * 3600.0)
 }
 
 impl SessionArchive {

@@ -8,5 +8,6 @@ pub mod data;
 pub mod fmt;
 pub mod pages;
 pub mod theme;
+pub mod update;
 pub mod widgets;
 pub mod window_mode;

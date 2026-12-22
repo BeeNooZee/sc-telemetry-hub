@@ -1,5 +1,6 @@
 //! Live alert plates drawn over every page, plus a red frame for critical ones.
 
+use sc_core::i18n::tr;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
@@ -31,7 +32,7 @@ pub fn show(ctx: &egui::Context, monitor: &mut AlertMonitor, top: f32, wide: boo
 
     if shown.iter().any(|a| a.kind.severity() == AlertSeverity::Critical) {
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("alert_frame")));
-        let c = alpha(theme::BAD, 0.10 + 0.22 * pulse);
+        let c = alpha(theme::bad(), 0.10 + 0.22 * pulse);
         let none = Color32::TRANSPARENT;
         let d = 46.0;
         theme::vertical_gradient(&p, Rect::from_min_size(screen.min, Vec2::new(screen.width(), d)), c, none);
@@ -81,11 +82,11 @@ pub fn show(ctx: &egui::Context, monitor: &mut AlertMonitor, top: f32, wide: boo
 
 fn plate(p: &egui::Painter, r: Rect, a: &Alert, pulse: f32) {
     let critical = a.kind.severity() == AlertSeverity::Critical;
-    let color = if critical { theme::BAD } else { theme::WARN };
+    let color = if critical { theme::bad() } else { theme::warn() };
     let glow = if critical { 0.35 + 0.5 * pulse } else { 0.35 };
     let pts = widgets::chamfer(r, 11.0);
     p.add(Shape::closed_line(widgets::chamfer(r.expand(3.0), 12.0), Stroke::new(5.0, alpha(color, glow * 0.35))));
-    p.add(Shape::convex_polygon(pts.clone(), Color32::from_rgb(9, 12, 20), Stroke::NONE));
+    p.add(Shape::convex_polygon(pts.clone(), theme::dark(9, 12, 20, 255), Stroke::NONE));
     p.add(Shape::convex_polygon(pts.clone(), alpha(color, if critical { 0.14 + 0.16 * pulse } else { 0.12 }), Stroke::NONE));
     p.add(Shape::closed_line(pts, Stroke::new(1.6, color)));
 
@@ -102,12 +103,12 @@ fn plate(p: &egui::Painter, r: Rect, a: &Alert, pulse: f32) {
         Align2::LEFT_CENTER,
         a.kind.title().to_uppercase(),
         theme::font_bold(18.0),
-        theme::TEXT_BRIGHT,
+        theme::text_bright(),
     );
     p.text(
         Pos2::new(r.left() + 58.0, r.center().y + 12.0),
         Align2::LEFT_CENTER,
-        if critical { "CRITIQUE · toucher pour masquer" } else { "ATTENTION · toucher pour masquer" },
+        if critical { tr("CRITIQUE · toucher pour masquer") } else { tr("ATTENTION · toucher pour masquer") },
         theme::font_body(13.0),
         alpha(color, 0.9),
     );

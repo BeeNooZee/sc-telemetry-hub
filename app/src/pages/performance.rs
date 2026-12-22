@@ -1,5 +1,7 @@
 //! "Performances": diagnostics console for the game debug info (client, network, server).
 
+use sc_core::i18n::tr;
+use sc_core::trf;
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align, Align2, Color32, Layout, Margin, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use sc_core::TelemetryState;
@@ -33,18 +35,18 @@ pub fn show(ui: &mut Ui, s: &TelemetryState) {
     let eq3 = fits(avail, 3, 330.0);
     widgets::responsive_columns(ui, 3, 330.0, |ui, i| match i {
         0 => widgets::panel(ui, "Client", "CLI-01", |ui| eq_body(ui, "pf_row_a", eq3, |ui| client_panel(ui, d))),
-        1 => widgets::panel_tinted(ui, "Réseau", "NET-01", theme::SHIELD, |ui| {
+        1 => widgets::panel_tinted(ui, tr("Réseau"), "NET-01", theme::shield(), |ui| {
             eq_body(ui, "pf_row_a", eq3, |ui| network_panel(ui, d))
         }),
-        _ => widgets::panel_tinted(ui, "Serveur", "SRV-01", theme::VIOLET, |ui| {
+        _ => widgets::panel_tinted(ui, tr("Serveur"), "SRV-01", theme::violet(), |ui| {
             eq_body(ui, "pf_row_a", eq3, |ui| server_panel(ui, d))
         }),
     });
 
     let eq2 = fits(avail, 2, 400.0);
     widgets::responsive_columns(ui, 2, 400.0, |ui, i| match i {
-        0 => widgets::panel(ui, "Budget d'image", "CPU-02", |ui| eq_body(ui, "pf_row_b", eq2, |ui| frame_budget(ui, d))),
-        _ => widgets::panel(ui, "Mémoire vidéo", "VRM-01", |ui| eq_body(ui, "pf_row_b", eq2, |ui| vram_panel(ui, d))),
+        0 => widgets::panel(ui, tr("Budget d'image"), "CPU-02", |ui| eq_body(ui, "pf_row_b", eq2, |ui| frame_budget(ui, d))),
+        _ => widgets::panel(ui, tr("Mémoire vidéo"), "VRM-01", |ui| eq_body(ui, "pf_row_b", eq2, |ui| vram_panel(ui, d))),
     });
 
     charts(ui, s);
@@ -63,23 +65,23 @@ fn show_wide(ui: &mut Ui, s: &TelemetryState, d: &GameDebugInfo) {
     wide_row(ui, &[1.0, 1.0, 1.0, 1.25], h, |ui, i, slot| match i {
         0 => widgets::panel(ui, "Client", "CLI-01", |ui| {
             client_panel(ui, d);
-            chart(ui, slot, "p_fps", "Images / s (client)", &s.fps, theme::GOOD, "fps");
+            chart(ui, slot, "p_fps", tr("Images / s (client)"), &s.fps, theme::good(), "fps");
             slot.fill(ui);
         }),
-        1 => widgets::panel_tinted(ui, "Réseau", "NET-01", theme::SHIELD, |ui| {
+        1 => widgets::panel_tinted(ui, tr("Réseau"), "NET-01", theme::shield(), |ui| {
             network_panel(ui, d);
-            chart(ui, slot, "p_ping", "Ping", &s.ping, theme::SHIELD, "ms");
+            chart(ui, slot, "p_ping", "Ping", &s.ping, theme::shield(), "ms");
             slot.fill(ui);
         }),
-        2 => widgets::panel_tinted(ui, "Serveur", "SRV-01", theme::VIOLET, |ui| {
+        2 => widgets::panel_tinted(ui, tr("Serveur"), "SRV-01", theme::violet(), |ui| {
             server_panel(ui, d);
-            chart(ui, slot, "p_sfps", "Images / s (serveur)", &s.server_fps, theme::VIOLET, "fps");
+            chart(ui, slot, "p_sfps", tr("Images / s (serveur)"), &s.server_fps, theme::violet(), "fps");
             slot.fill(ui);
         }),
         _ => {
-            widgets::panel(ui, "Budget d'image", "CPU-02", |ui| frame_budget(ui, d));
+            widgets::panel(ui, tr("Budget d'image"), "CPU-02", |ui| frame_budget(ui, d));
             ui.add_space(12.0);
-            widgets::panel(ui, "Mémoire vidéo", "VRM-01", |ui| {
+            widgets::panel(ui, tr("Mémoire vidéo"), "VRM-01", |ui| {
                 vram_panel(ui, d);
                 slot.fill(ui);
             });
@@ -90,34 +92,34 @@ fn show_wide(ui: &mut Ui, s: &TelemetryState, d: &GameDebugInfo) {
 // ============================================================ empty state
 
 fn offline(ui: &mut Ui) {
-    widgets::panel_tinted(ui, "Informations de débogage", "DBG-00", theme::WARN, |ui| {
-        widgets::placeholder(ui, "Aucune information de débogage reçue du jeu.");
+    widgets::panel_tinted(ui, tr("Informations de débogage"), "DBG-00", theme::warn(), |ui| {
+        widgets::placeholder(ui, tr("Aucune information de débogage reçue du jeu."));
         ui.add_space(4.0);
         ui.label(
-            RichText::new("DIAGNOSTICS HORS LIGNE")
+            RichText::new(tr("DIAGNOSTICS HORS LIGNE"))
                 .font(theme::font_display(22.0))
-                .color(alpha(theme::WARN, 0.9))
+                .color(alpha(theme::warn(), 0.9))
                 .extra_letter_spacing(2.0),
         );
         ui.add_space(8.0);
-        step(ui, "01", "Activer « Game Telemetry Debug Info » dans le jeu");
-        step(ui, "02", "ou ajouter  server.game.telemetry.debug.displayinfo = 1  dans user.cfg");
-        step(ui, "03", "Les mesures client, réseau et serveur apparaîtront ici automatiquement");
+        step(ui, "01", tr("Activer « Game Telemetry Debug Info » dans le jeu"));
+        step(ui, "02", tr("ou ajouter  server.game.telemetry.debug.displayinfo = 1  dans user.cfg"));
+        step(ui, "03", tr("Les mesures client, réseau et serveur apparaîtront ici automatiquement"));
         ui.add_space(4.0);
     });
 }
 
 fn step(ui: &mut Ui, n: &str, text: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(n).font(theme::font_mono(15.0)).color(theme::WARN));
+        ui.label(RichText::new(n).font(theme::font_mono(15.0)).color(theme::warn()));
         let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
         let c = r.center();
         ui.painter().add(Shape::convex_polygon(
             vec![c + Vec2::new(-3.0, -5.0), c + Vec2::new(3.0, 0.0), c + Vec2::new(-3.0, 5.0)],
-            alpha(theme::WARN, 0.7),
+            alpha(theme::warn(), 0.7),
             Stroke::NONE,
         ));
-        ui.label(RichText::new(text).font(theme::font_body(15.0)).color(theme::TEXT));
+        ui.label(RichText::new(text).font(theme::font_body(15.0)).color(theme::text()));
     });
 }
 
@@ -125,31 +127,31 @@ fn step(ui: &mut Ui, n: &str, text: &str) {
 
 fn fps_color(fps: f32) -> Color32 {
     if fps >= 50.0 {
-        theme::GOOD
+        theme::good()
     } else if fps >= 25.0 {
-        theme::WARN
+        theme::warn()
     } else {
-        theme::BAD
+        theme::bad()
     }
 }
 
 fn ping_color(ping: f32) -> Color32 {
     if ping < 80.0 {
-        theme::GOOD
+        theme::good()
     } else if ping < 180.0 {
-        theme::WARN
+        theme::warn()
     } else {
-        theme::BAD
+        theme::bad()
     }
 }
 
 fn sfps_color(fps: f32) -> Color32 {
     if fps >= 20.0 {
-        theme::GOOD
+        theme::good()
     } else if fps >= 8.0 {
-        theme::WARN
+        theme::warn()
     } else {
-        theme::BAD
+        theme::bad()
     }
 }
 
@@ -157,9 +159,9 @@ fn header_plate(ui: &mut Ui, d: &GameDebugInfo) {
     // Overall verdict: the worst of client fps, ping and server fps.
     let mut worst = 0;
     let mut grade = |c: Color32| {
-        let g = if c == theme::BAD {
+        let g = if c == theme::bad() {
             2
-        } else if c == theme::WARN {
+        } else if c == theme::warn() {
             1
         } else {
             0
@@ -174,35 +176,35 @@ fn header_plate(ui: &mut Ui, d: &GameDebugInfo) {
         grade(sfps_color(sv.fps));
     }
     let (verdict, vc) = match worst {
-        0 => ("Performances nominales", theme::GOOD),
-        1 => ("Performances moyennes", theme::WARN),
-        _ => ("Performances dégradées", theme::BAD),
+        0 => (tr("Performances nominales"), theme::good()),
+        1 => (tr("Performances moyennes"), theme::warn()),
+        _ => (tr("Performances dégradées"), theme::bad()),
     };
 
-    plate(ui, theme::PRIMARY, |ui| {
+    plate(ui, theme::primary(), |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 18.0;
-            block(ui, "Horloge universelle", |ui| {
+            block(ui, tr("Horloge universelle"), |ui| {
                 ui.label(
                     RichText::new(fmt::fmt_universe_ms(d.universe_time_unix_ms))
                         .font(theme::font_mono(24.0))
-                        .color(theme::PRIMARY),
+                        .color(theme::primary()),
                 );
             });
             vsep(ui, 44.0);
             block(ui, "Shard", |ui| {
                 let name = d.shard_name.as_deref().or(d.shard_id.as_deref()).unwrap_or("—");
-                ui.label(RichText::new(name).font(theme::font_mono(20.0)).color(theme::TEXT_BRIGHT));
+                ui.label(RichText::new(name).font(theme::font_mono(20.0)).color(theme::text_bright()));
                 if let (Some(_), Some(id)) = (&d.shard_name, &d.shard_id) {
-                    ui.label(RichText::new(id).font(theme::font_mono(11.5)).color(theme::MUTED));
+                    ui.label(RichText::new(id).font(theme::font_mono(11.5)).color(theme::muted()));
                 }
             });
             vsep(ui, 44.0);
-            block(ui, "Liaison", |ui| {
+            block(ui, tr("Liaison"), |ui| {
                 let (t, c) = if d.network.is_some() {
-                    ("Serveur de jeu connecté", theme::GOOD)
+                    (tr("Serveur de jeu connecté"), theme::good())
                 } else {
-                    ("Hors ligne", theme::MUTED)
+                    (tr("Hors ligne"), theme::muted())
                 };
                 ui.horizontal(|ui| {
                     widgets::led_dot(ui, c, d.network.is_some());
@@ -210,18 +212,18 @@ fn header_plate(ui: &mut Ui, d: &GameDebugInfo) {
                 });
             });
             vsep(ui, 44.0);
-            block(ui, "Diagnostic", |ui| {
+            block(ui, tr("Diagnostic"), |ui| {
                 widgets::pill(ui, verdict, vc);
             });
             vsep(ui, 44.0);
-            block(ui, "Sous-systèmes", |ui| {
+            block(ui, tr("Sous-systèmes"), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let net = d.network.as_ref().map(|n| ping_color(n.ping_ms)).unwrap_or(theme::OFF);
-                    let srv = d.server.as_ref().map(|sv| sfps_color(sv.fps)).unwrap_or(theme::OFF);
+                    let net = d.network.as_ref().map(|n| ping_color(n.ping_ms)).unwrap_or(theme::off());
+                    let srv = d.server.as_ref().map(|sv| sfps_color(sv.fps)).unwrap_or(theme::off());
                     for (lbl, c) in [("CLI", fps_color(d.fps)), ("NET", net), ("SRV", srv)] {
-                        widgets::led_dot(ui, c, c == theme::BAD);
-                        ui.label(RichText::new(lbl).font(theme::font_mono(14.0)).color(theme::TEXT));
+                        widgets::led_dot(ui, c, c == theme::bad());
+                        ui.label(RichText::new(lbl).font(theme::font_mono(14.0)).color(theme::text()));
                         ui.add_space(6.0);
                     }
                 });
@@ -237,7 +239,7 @@ fn block(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
         ui.label(
             RichText::new(label.to_uppercase())
                 .font(theme::font_bold(12.0))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(1.5),
         );
         body(ui);
@@ -246,7 +248,7 @@ fn block(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
 
 fn vsep(ui: &mut Ui, h: f32) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, h), Sense::hover());
-    ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0, theme::LINE_BRIGHT));
+    ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0, theme::line_bright()));
 }
 
 // ============================================================ client / network / server
@@ -269,24 +271,24 @@ fn client_panel(ui: &mut Ui, d: &GameDebugInfo) {
     let c = fps_color(d.fps);
     arc_with_side(
         ui,
-        |ui, size| arc_mono(ui, d.fps / 120.0, &format!("{:.0}", d.fps), "FPS", "Images / s", c, size),
+        |ui, size| arc_mono(ui, d.fps / 120.0, &format!("{:.0}", d.fps), "FPS", tr("Images / s"), c, size),
         |ui| {
-            readout(ui, "Temps d'image", &format!("{:.1}", d.frame_time_ms), "ms", ms_color(d.frame_time_ms));
+            readout(ui, tr("Temps d'image"), &format!("{:.1}", d.frame_time_ms), "ms", ms_color(d.frame_time_ms));
             ui.add_space(6.0);
             let (t, tc) = if d.fps >= 60.0 {
-                ("Cible 60 FPS atteinte", theme::GOOD)
+                (tr("Cible 60 FPS atteinte"), theme::good())
             } else if d.fps >= 30.0 {
-                ("Sous 60 FPS", theme::WARN)
+                (tr("Sous 60 FPS"), theme::warn())
             } else {
-                ("Sous 30 FPS", theme::BAD)
+                (tr("Sous 30 FPS"), theme::bad())
             };
             widgets::badge(ui, t, tc);
         },
     );
     ui.add_space(6.0);
     widgets::kv_grid(ui, "perf_client", |ui| {
-        widgets::kv(ui, "Thread principal", widgets::mono(format!("{:.1} ms", d.main_thread_ms)));
-        widgets::kv(ui, "Thread de rendu", widgets::mono(format!("{:.1} ms", d.render_thread_ms)));
+        widgets::kv(ui, tr("Thread principal"), widgets::mono(format!("{:.1} ms", d.main_thread_ms)));
+        widgets::kv(ui, tr("Thread de rendu"), widgets::mono(format!("{:.1} ms", d.render_thread_ms)));
         widgets::kv(
             ui,
             "GPU",
@@ -297,7 +299,7 @@ fn client_panel(ui: &mut Ui, d: &GameDebugInfo) {
 
 fn network_panel(ui: &mut Ui, d: &GameDebugInfo) {
     let Some(n) = &d.network else {
-        widgets::placeholder(ui, "Non connecté à un serveur de jeu");
+        widgets::placeholder(ui, tr("Non connecté à un serveur de jeu"));
         return;
     };
     let c = ping_color(n.ping_ms);
@@ -306,31 +308,31 @@ fn network_panel(ui: &mut Ui, d: &GameDebugInfo) {
         |ui, size| arc_mono(ui, n.ping_ms / 300.0, &format!("{:.0}", n.ping_ms), "ms", "Ping", c, size),
         |ui| {
             let lc = if n.packet_loss_percent > 1.0 {
-                theme::BAD
+                theme::bad()
             } else if n.packet_loss_percent > 0.1 {
-                theme::WARN
+                theme::warn()
             } else {
-                theme::GOOD
+                theme::good()
             };
-            readout(ui, "Perte de paquets", &format!("{:.1}", n.packet_loss_percent), "%", lc);
+            readout(ui, tr("Perte de paquets"), &format!("{:.1}", n.packet_loss_percent), "%", lc);
             ui.add_space(2.0);
             widgets::seg_bar(ui, n.packet_loss_percent / 5.0, lc, 6.0, 16);
         },
     );
     ui.add_space(6.0);
-    bandwidth_row(ui, false, "Débit entrant", n.bits_per_second_in);
+    bandwidth_row(ui, false, tr("Débit entrant"), n.bits_per_second_in);
     ui.add_space(4.0);
-    bandwidth_row(ui, true, "Débit sortant", n.bits_per_second_out);
+    bandwidth_row(ui, true, tr("Débit sortant"), n.bits_per_second_out);
 }
 
 fn bandwidth_row(ui: &mut Ui, up: bool, label: &str, bps: u32) {
-    let color = if up { theme::ACCENT } else { theme::SHIELD };
+    let color = if up { theme::accent() } else { theme::shield() };
     ui.horizontal(|ui| {
         arrow(ui, up, color);
         ui.label(
             RichText::new(label.to_uppercase())
                 .font(theme::font_bold(12.5))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(0.8),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -359,39 +361,39 @@ fn arrow(ui: &mut Ui, up: bool, color: Color32) {
 
 fn server_panel(ui: &mut Ui, d: &GameDebugInfo) {
     let Some(sv) = &d.server else {
-        widgets::placeholder(ui, "Statistiques serveur pas encore reçues");
+        widgets::placeholder(ui, tr("Statistiques serveur pas encore reçues"));
         return;
     };
     let c = sfps_color(sv.fps);
     arc_with_side(
         ui,
-        |ui, size| arc_mono(ui, sv.fps / 30.0, &format!("{:.1}", sv.fps), "FPS", "Serveur", c, size),
+        |ui, size| arc_mono(ui, sv.fps / 30.0, &format!("{:.1}", sv.fps), "FPS", tr("Serveur"), c, size),
         |ui| {
             let hc = match sv.hitch_count {
-                0 => theme::GOOD,
-                1..=5 => theme::WARN,
-                _ => theme::BAD,
+                0 => theme::good(),
+                1..=5 => theme::warn(),
+                _ => theme::bad(),
             };
-            readout(ui, "À-coups (hitches)", &sv.hitch_count.to_string(), "", hc);
+            readout(ui, tr("À-coups (hitches)"), &sv.hitch_count.to_string(), "", hc);
             ui.add_space(6.0);
-            widgets::badge(ui, if sv.hitch_count == 0 { "Stable" } else { "Instabilités" }, hc);
+            widgets::badge(ui, if sv.hitch_count == 0 { "Stable" } else { tr("Instabilités") }, hc);
         },
     );
     ui.add_space(6.0);
     let scale = sv.max_frame_time_ms.max(100.0) * 1.1;
-    ms_bar(ui, "Temps d'image min", Some(sv.min_frame_time_ms), scale, theme::VIOLET, false);
-    ms_bar(ui, "Temps d'image max", Some(sv.max_frame_time_ms), scale, theme::VIOLET, false);
+    ms_bar(ui, tr("Temps d'image min"), Some(sv.min_frame_time_ms), scale, theme::violet(), false);
+    ms_bar(ui, tr("Temps d'image max"), Some(sv.max_frame_time_ms), scale, theme::violet(), false);
 }
 
 // ============================================================ frame budget / vram
 
 fn ms_color(ms: f32) -> Color32 {
     if ms <= BUDGET_60 + 0.05 {
-        theme::GOOD
+        theme::good()
     } else if ms <= BUDGET_30 + 0.05 {
-        theme::WARN
+        theme::warn()
     } else {
-        theme::BAD
+        theme::bad()
     }
 }
 
@@ -408,24 +410,24 @@ fn frame_budget(ui: &mut Ui, d: &GameDebugInfo) {
     }
 
     scale_header(ui, scale);
-    ms_bar(ui, "Temps d'image", Some(d.frame_time_ms), scale, theme::PRIMARY, false);
-    ms_bar(ui, "Thread principal", Some(d.main_thread_ms), scale, theme::PRIMARY, neck.0 == 1);
-    ms_bar(ui, "Thread de rendu", Some(d.render_thread_ms), scale, theme::PRIMARY, neck.0 == 2);
-    ms_bar(ui, "GPU", d.gpu_ms, scale, theme::PRIMARY, neck.0 == 3);
+    ms_bar(ui, tr("Temps d'image"), Some(d.frame_time_ms), scale, theme::primary(), false);
+    ms_bar(ui, tr("Thread principal"), Some(d.main_thread_ms), scale, theme::primary(), neck.0 == 1);
+    ms_bar(ui, tr("Thread de rendu"), Some(d.render_thread_ms), scale, theme::primary(), neck.0 == 2);
+    ms_bar(ui, "GPU", d.gpu_ms, scale, theme::primary(), neck.0 == 3);
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(
-            RichText::new("GOULOT D'ÉTRANGLEMENT")
+            RichText::new(tr("GOULOT D'ÉTRANGLEMENT"))
                 .font(theme::font_bold(12.5))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(1.0),
         );
         let name = match neck.0 {
-            1 => "CPU · thread principal",
-            2 => "CPU · thread de rendu",
+            1 => tr("CPU · thread principal"),
+            2 => tr("CPU · thread de rendu"),
             _ => "GPU",
         };
-        widgets::badge(ui, name, theme::ACCENT);
+        widgets::badge(ui, name, theme::accent());
     });
 }
 
@@ -445,8 +447,8 @@ fn scale_header(ui: &mut Ui, scale: f32) {
     let bar = bar_geom(rect);
     let p = ui.painter();
     let f = theme::font_mono(10.5);
-    p.text(Pos2::new(bar.left(), rect.center().y), Align2::LEFT_CENTER, "0", f.clone(), theme::MUTED);
-    for (ms, lbl, c) in [(BUDGET_60, "60 FPS", theme::GOOD), (BUDGET_30, "30 FPS", theme::WARN)] {
+    p.text(Pos2::new(bar.left(), rect.center().y), Align2::LEFT_CENTER, "0", f.clone(), theme::muted());
+    for (ms, lbl, c) in [(BUDGET_60, "60 FPS", theme::good()), (BUDGET_30, "30 FPS", theme::warn())] {
         let x = bar.left() + bar.width() * (ms / scale);
         p.text(Pos2::new(x, rect.center().y), Align2::CENTER_CENTER, lbl, f.clone(), alpha(c, 0.85));
     }
@@ -455,7 +457,7 @@ fn scale_header(ui: &mut Ui, scale: f32) {
         Align2::RIGHT_CENTER,
         format!("{scale:.0} ms"),
         f,
-        theme::MUTED,
+        theme::muted(),
     );
 }
 
@@ -464,13 +466,13 @@ fn ms_bar(ui: &mut Ui, label: &str, ms: Option<f32>, scale: f32, base: Color32, 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
     let bar = bar_geom(rect);
     let p = ui.painter();
-    let lc = if highlight { theme::ACCENT } else { theme::MUTED };
+    let lc = if highlight { theme::accent() } else { theme::muted() };
     let mut lx = rect.left();
     if highlight {
         let c = Pos2::new(rect.left() + 4.0, rect.center().y);
         p.add(Shape::convex_polygon(
             vec![c + Vec2::new(0.0, -4.0), c + Vec2::new(4.0, 0.0), c + Vec2::new(0.0, 4.0), c + Vec2::new(-4.0, 0.0)],
-            theme::ACCENT,
+            theme::accent(),
             Stroke::NONE,
         ));
         lx += 12.0;
@@ -483,24 +485,24 @@ fn ms_bar(ui: &mut Ui, label: &str, ms: Option<f32>, scale: f32, base: Color32, 
         lc,
     );
     // Track.
-    p.add(Shape::convex_polygon(widgets::chamfer(bar, 3.0), theme::OFF, Stroke::NONE));
+    p.add(Shape::convex_polygon(widgets::chamfer(bar, 3.0), theme::off(), Stroke::NONE));
     let (txt, color) = match ms {
         Some(v) if v.is_finite() => {
-            let color = if base == theme::PRIMARY { ms_color(v) } else { base };
+            let color = if base == theme::primary() { ms_color(v) } else { base };
             let r = (v / scale).clamp(0.0, 1.0);
             if r > 0.0 {
                 let fill = Rect::from_min_max(bar.min, Pos2::new(bar.left() + bar.width() * r, bar.bottom()));
                 p.rect_filled(fill.expand2(Vec2::new(0.0, 3.0)), 0.0, alpha(color, 0.08));
                 p.add(grad_shape(fill, alpha(color, 0.25), color));
-                p.line_segment([fill.right_top() - Vec2::new(0.0, 3.0), fill.right_bottom() + Vec2::new(0.0, 3.0)], Stroke::new(2.0, theme::TEXT_BRIGHT));
+                p.line_segment([fill.right_top() - Vec2::new(0.0, 3.0), fill.right_bottom() + Vec2::new(0.0, 3.0)], Stroke::new(2.0, theme::text_bright()));
             }
             (format!("{v:.1} ms"), color)
         }
-        _ => ("—".to_string(), theme::MUTED),
+        _ => ("—".to_string(), theme::muted()),
     };
     // Budget markers.
-    if base == theme::PRIMARY {
-        for (b, c) in [(BUDGET_60, theme::GOOD), (BUDGET_30, theme::WARN)] {
+    if base == theme::primary() {
+        for (b, c) in [(BUDGET_60, theme::good()), (BUDGET_30, theme::warn())] {
             let x = bar.left() + bar.width() * (b / scale);
             p.line_segment([Pos2::new(x, bar.top() - 4.0), Pos2::new(x, bar.bottom() + 4.0)], Stroke::new(1.0, alpha(c, 0.7)));
         }
@@ -516,24 +518,24 @@ fn ms_bar(ui: &mut Ui, label: &str, ms: Option<f32>, scale: f32, base: Color32, 
 
 fn vram_panel(ui: &mut Ui, d: &GameDebugInfo) {
     let Some(v) = &d.vram else {
-        widgets::placeholder(ui, "Mémoire vidéo non communiquée");
+        widgets::placeholder(ui, tr("Mémoire vidéo non communiquée"));
         widgets::proto_gauge(ui, "VRAM", None, "", Tone::LowGood);
         return;
     };
     let r = if v.budget_mb > 0 { (v.used_mb as f32 / v.budget_mb as f32).clamp(0.0, 1.0) } else { 0.0 };
     let c = if r < 0.7 {
-        theme::GOOD
+        theme::good()
     } else if r < 0.9 {
-        theme::WARN
+        theme::warn()
     } else {
-        theme::BAD
+        theme::bad()
     };
     ui.horizontal(|ui| {
-        block(ui, "Utilisée", |ui| {
+        block(ui, tr("Utilisée"), |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(RichText::new(fmt::group_digits(v.used_mb as i64)).font(theme::font_mono(34.0)).color(c));
-                ui.label(RichText::new("Mio").font(theme::font_mono(14.0)).color(theme::MUTED));
+                ui.label(RichText::new(tr("Mio")).font(theme::font_mono(14.0)).color(theme::muted()));
             });
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -544,12 +546,12 @@ fn vram_panel(ui: &mut Ui, d: &GameDebugInfo) {
     widgets::seg_bar(ui, r, c, 14.0, 40);
     ui.add_space(8.0);
     ui.columns(2, |cols| {
-        tile(&mut cols[0], "Budget", &format!("{} Mio", fmt::group_digits(v.budget_mb as i64)), theme::PRIMARY);
+        tile(&mut cols[0], "Budget", &trf!("{} Mio", "{} MiB", fmt::group_digits(v.budget_mb as i64)), theme::primary());
         tile(
             &mut cols[1],
-            "Disponible",
-            &format!("{} Mio", fmt::group_digits(v.budget_mb.saturating_sub(v.used_mb) as i64)),
-            theme::GOOD,
+            tr("Disponible"),
+            &trf!("{} Mio", "{} MiB", fmt::group_digits(v.budget_mb.saturating_sub(v.used_mb) as i64)),
+            theme::good(),
         );
     });
 }
@@ -557,11 +559,11 @@ fn vram_panel(ui: &mut Ui, d: &GameDebugInfo) {
 // ============================================================ charts
 
 fn charts(ui: &mut Ui, s: &TelemetryState) {
-    widgets::panel(ui, "Historique", "PRF-LOG", |ui| {
+    widgets::panel(ui, tr("Historique"), "PRF-LOG", |ui| {
         widgets::responsive_columns(ui, 3, 280.0, |ui, i| match i {
-            0 => widgets::history_plot(ui, "p_fps", "Images / s (client)", &s.fps, theme::GOOD, "fps"),
-            1 => widgets::history_plot(ui, "p_ping", "Ping", &s.ping, theme::SHIELD, "ms"),
-            _ => widgets::history_plot(ui, "p_sfps", "Images / s (serveur)", &s.server_fps, theme::VIOLET, "fps"),
+            0 => widgets::history_plot(ui, "p_fps", tr("Images / s (client)"), &s.fps, theme::good(), "fps"),
+            1 => widgets::history_plot(ui, "p_ping", "Ping", &s.ping, theme::shield(), "ms"),
+            _ => widgets::history_plot(ui, "p_sfps", tr("Images / s (serveur)"), &s.server_fps, theme::violet(), "fps"),
         });
     });
 }
@@ -575,14 +577,14 @@ fn readout(ui: &mut Ui, caption: &str, value: &str, unit: &str, color: Color32) 
         ui.label(
             RichText::new(caption.to_uppercase())
                 .font(theme::font_bold(12.0))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(1.0),
         );
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(RichText::new(value).font(theme::font_mono(28.0)).color(color));
             if !unit.is_empty() {
-                ui.label(RichText::new(unit).font(theme::font_mono(13.0)).color(theme::MUTED));
+                ui.label(RichText::new(unit).font(theme::font_mono(13.0)).color(theme::muted()));
             }
         });
     });
@@ -593,7 +595,7 @@ fn arc_mono(ui: &mut Ui, ratio: f32, value: &str, unit: &str, caption: &str, col
     let resp = widgets::arc_gauge(ui, ratio, "", caption, color, size);
     let c = Pos2::new(resp.rect.center().x, resp.rect.top() + size * 0.5);
     let p = ui.painter();
-    p.text(c - Vec2::new(0.0, size * 0.03), Align2::CENTER_CENTER, value, theme::font_mono(size * 0.22), theme::TEXT_BRIGHT);
+    p.text(c - Vec2::new(0.0, size * 0.03), Align2::CENTER_CENTER, value, theme::font_mono(size * 0.22), theme::text_bright());
     p.text(c + Vec2::new(0.0, size * 0.12), Align2::CENTER_CENTER, unit, theme::font_mono(size * 0.085), color);
 }
 
@@ -606,10 +608,10 @@ fn tile(ui: &mut Ui, label: &str, value: &str, accent: Color32) {
         ui.label(
             RichText::new(label.to_uppercase())
                 .font(theme::font_bold(11.5))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .extra_letter_spacing(1.0),
         );
-        ui.label(RichText::new(value).font(theme::font_mono(18.0)).color(theme::TEXT_BRIGHT));
+        ui.label(RichText::new(value).font(theme::font_mono(18.0)).color(theme::text_bright()));
     });
     let r = inner.response.rect;
     let pts = widgets::chamfer(r, 7.0);
@@ -617,7 +619,7 @@ fn tile(ui: &mut Ui, label: &str, value: &str, accent: Color32) {
         bg,
         Shape::Vec(vec![
             Shape::convex_polygon(pts.clone(), alpha(accent, 0.05), Stroke::NONE),
-            Shape::closed_line(pts, Stroke::new(1.0, theme::LINE)),
+            Shape::closed_line(pts, Stroke::new(1.0, theme::line())),
             Shape::line_segment([r.left_top() + Vec2::new(0.0, 7.0), r.left_bottom()], Stroke::new(2.0, alpha(accent, 0.8))),
         ]),
     );
@@ -654,14 +656,14 @@ fn plate(ui: &mut Ui, accent: Color32, body: impl FnOnce(&mut Ui)) {
             body(ui)
         });
     let rect = inner.response.rect;
-    let mut shapes = widgets::paint_plate(rect, 14.0, theme::PANEL_HI, theme::LINE_BRIGHT, accent);
+    let mut shapes = widgets::paint_plate(rect, 14.0, theme::panel_hi(), theme::line_bright(), accent);
     let sheen = Rect::from_min_max(rect.left_top() + Vec2::new(1.0, 1.0), Pos2::new(rect.left() + rect.width() * 0.55, rect.bottom() - 1.0));
     shapes.insert(1, grad_shape(sheen, alpha(accent, 0.08), Color32::TRANSPARENT));
     let mut y = rect.top() + 4.0;
     while y < rect.bottom() - 2.0 {
         shapes.push(Shape::line_segment(
             [Pos2::new(rect.left() + 14.0, y), Pos2::new(rect.right() - 2.0, y)],
-            Stroke::new(1.0, alpha(theme::PRIMARY, 0.018)),
+            Stroke::new(1.0, alpha(theme::primary(), 0.018)),
         ));
         y += 3.0;
     }

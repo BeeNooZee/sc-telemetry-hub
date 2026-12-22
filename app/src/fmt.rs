@@ -1,5 +1,7 @@
 //! French formatting and enum labels (private to the app; may later be replaced by `sc_core::fmt`).
 
+use sc_core::i18n::tr;
+use sc_core::trf;
 use std::time::Duration;
 
 use egui::Color32;
@@ -98,17 +100,17 @@ pub fn fmt_bits(bps: u32) -> String {
 
 pub fn yes_no(b: bool) -> &'static str {
     if b {
-        "Oui"
+        tr("Oui")
     } else {
-        "Non"
+        tr("Non")
     }
 }
 
 pub fn on_off(b: bool) -> &'static str {
     if b {
-        "Activé"
+        tr("Activé")
     } else {
-        "Désactivé"
+        tr("Désactivé")
     }
 }
 
@@ -134,53 +136,53 @@ pub fn fmt_universe_ms(ms: i64) -> String {
 
 pub fn label_game_state(v: i32) -> &'static str {
     match GameState::try_from(v) {
-        Ok(GameState::FrontEnd) => "Menu principal",
-        Ok(GameState::Loading) => "Chargement",
-        Ok(GameState::InGame) => "En jeu",
-        _ => "Inconnu",
+        Ok(GameState::FrontEnd) => tr("Menu principal"),
+        Ok(GameState::Loading) => tr("Chargement"),
+        Ok(GameState::InGame) => tr("En jeu"),
+        _ => tr("Inconnu"),
     }
 }
 
 pub fn label_locomotion(v: i32) -> &'static str {
     match ActorLocomotionState::try_from(v) {
-        Ok(ActorLocomotionState::OnFoot) => "À pied",
+        Ok(ActorLocomotionState::OnFoot) => tr("À pied"),
         Ok(ActorLocomotionState::Eva) => "EVA",
-        Ok(ActorLocomotionState::Seated) => "Assis",
+        Ok(ActorLocomotionState::Seated) => tr("Assis"),
         _ => "—",
     }
 }
 
 pub fn label_crew_role(v: i32) -> &'static str {
     match ActorCrewRole::try_from(v) {
-        Ok(ActorCrewRole::Pilot) => "Pilote",
-        Ok(ActorCrewRole::Gunner) => "Artilleur",
-        Ok(ActorCrewRole::Crew) => "Équipage",
+        Ok(ActorCrewRole::Pilot) => tr("Pilote"),
+        Ok(ActorCrewRole::Gunner) => tr("Artilleur"),
+        Ok(ActorCrewRole::Crew) => tr("Équipage"),
         _ => "—",
     }
 }
 
 pub fn label_operator_mode(v: i32) -> &'static str {
     match ActorOperatorMode::try_from(v) {
-        Ok(ActorOperatorMode::Inactive) => "Inactif",
+        Ok(ActorOperatorMode::Inactive) => tr("Inactif"),
         Ok(ActorOperatorMode::Flight) => "Navigation",
         Ok(ActorOperatorMode::Combat) => "Combat",
-        Ok(ActorOperatorMode::Turret) => "Tourelle",
+        Ok(ActorOperatorMode::Turret) => tr("Tourelle"),
         Ok(ActorOperatorMode::Missile) => "Missiles",
         Ok(ActorOperatorMode::Scanning) => "Scan",
-        Ok(ActorOperatorMode::Mining) => "Minage",
-        Ok(ActorOperatorMode::QuantumNavigation) => "Navigation quantique",
-        Ok(ActorOperatorMode::Refuel) => "Ravitaillement",
-        Ok(ActorOperatorMode::Salvage) => "Récupération",
+        Ok(ActorOperatorMode::Mining) => tr("Minage"),
+        Ok(ActorOperatorMode::QuantumNavigation) => tr("Navigation quantique"),
+        Ok(ActorOperatorMode::Refuel) => tr("Ravitaillement"),
+        Ok(ActorOperatorMode::Salvage) => tr("Récupération"),
         _ => "—",
     }
 }
 
 pub fn label_vehicle_type(v: i32) -> &'static str {
     match VehicleType::try_from(v) {
-        Ok(VehicleType::Spaceship) => "Vaisseau spatial",
-        Ok(VehicleType::Ground) => "Véhicule terrestre",
+        Ok(VehicleType::Spaceship) => tr("Vaisseau spatial"),
+        Ok(VehicleType::Ground) => tr("Véhicule terrestre"),
         Ok(VehicleType::Gravlev) => "Gravlev",
-        Ok(VehicleType::Boat) => "Bateau",
+        Ok(VehicleType::Boat) => tr("Bateau"),
         _ => "—",
     }
 }
@@ -189,105 +191,105 @@ pub fn label_master_mode(v: i32) -> &'static str {
     match VehicleMasterMode::try_from(v) {
         Ok(VehicleMasterMode::Navigation) => "NAV",
         Ok(VehicleMasterMode::Scm) => "SCM",
-        Ok(VehicleMasterMode::Stealth) => "Furtif",
+        Ok(VehicleMasterMode::Stealth) => tr("Furtif"),
         _ => "—",
     }
 }
 
 pub fn label_deployment(v: i32) -> &'static str {
     match VehicleComponentDeploymentState::try_from(v) {
-        Ok(VehicleComponentDeploymentState::Retracted) => "Rentré",
-        Ok(VehicleComponentDeploymentState::Deploying) => "Déploiement…",
-        Ok(VehicleComponentDeploymentState::Deployed) => "Déployé",
-        Ok(VehicleComponentDeploymentState::Retracting) => "Rentrée…",
+        Ok(VehicleComponentDeploymentState::Retracted) => tr("Rentré"),
+        Ok(VehicleComponentDeploymentState::Deploying) => tr("Déploiement…"),
+        Ok(VehicleComponentDeploymentState::Deployed) => tr("Déployé"),
+        Ok(VehicleComponentDeploymentState::Retracting) => tr("Rentrée…"),
         _ => "—",
     }
 }
 
 pub fn label_door_open(v: i32) -> &'static str {
     match DoorOpenState::try_from(v) {
-        Ok(DoorOpenState::Opened) => "Ouvertes",
-        Ok(DoorOpenState::Closed) => "Fermées",
+        Ok(DoorOpenState::Opened) => tr("Ouvertes"),
+        Ok(DoorOpenState::Closed) => tr("Fermées"),
         _ => "—",
     }
 }
 
 pub fn label_door_lock(v: i32) -> &'static str {
     match DoorLockState::try_from(v) {
-        Ok(DoorLockState::Unlocked) => "Déverrouillées",
-        Ok(DoorLockState::Locked) => "Verrouillées",
+        Ok(DoorLockState::Unlocked) => tr("Déverrouillées"),
+        Ok(DoorLockState::Locked) => tr("Verrouillées"),
         _ => "—",
     }
 }
 
 pub fn label_quantum(v: i32) -> &'static str {
     match QuantumTravelState::try_from(v) {
-        Ok(QuantumTravelState::Off) => "Éteint",
-        Ok(QuantumTravelState::Idle) => "Prêt",
-        Ok(QuantumTravelState::Aligning) => "Alignement",
-        Ok(QuantumTravelState::Traveling) => "En saut quantique",
-        Ok(QuantumTravelState::Cooldown) => "Refroidissement",
+        Ok(QuantumTravelState::Off) => tr("Éteint"),
+        Ok(QuantumTravelState::Idle) => tr("Prêt"),
+        Ok(QuantumTravelState::Aligning) => tr("Alignement"),
+        Ok(QuantumTravelState::Traveling) => tr("En saut quantique"),
+        Ok(QuantumTravelState::Cooldown) => tr("Refroidissement"),
         _ => "—",
     }
 }
 
 pub fn quantum_color(v: i32) -> Color32 {
     match QuantumTravelState::try_from(v) {
-        Ok(QuantumTravelState::Idle) => theme::GOOD,
-        Ok(QuantumTravelState::Aligning) => theme::WARN,
-        Ok(QuantumTravelState::Traveling) => theme::INFO,
-        Ok(QuantumTravelState::Cooldown) => theme::ACCENT,
-        _ => theme::MUTED,
+        Ok(QuantumTravelState::Idle) => theme::good(),
+        Ok(QuantumTravelState::Aligning) => theme::warn(),
+        Ok(QuantumTravelState::Traveling) => theme::primary(),
+        Ok(QuantumTravelState::Cooldown) => theme::accent(),
+        _ => theme::muted(),
     }
 }
 
 pub fn label_countermeasure(v: i32) -> &'static str {
     match CountermeasureType::try_from(v) {
-        Ok(CountermeasureType::Decoy) => "Leurres (flares)",
-        Ok(CountermeasureType::Noise) => "Paillettes (chaff)",
-        _ => "Inconnu",
+        Ok(CountermeasureType::Decoy) => tr("Leurres (flares)"),
+        Ok(CountermeasureType::Noise) => tr("Paillettes (chaff)"),
+        _ => tr("Inconnu"),
     }
 }
 
 pub fn label_intoxication(v: i32) -> (&'static str, Color32) {
     match v {
-        0 => ("Sobre", theme::GOOD),
-        1 => ("Légèrement intoxiqué", theme::WARN),
-        2 => ("Intoxiqué", theme::ACCENT),
-        3 => ("Overdose", theme::BAD),
-        _ => ("Inconnu", theme::MUTED),
+        0 => (tr("Sobre"), theme::good()),
+        1 => (tr("Légèrement intoxiqué"), theme::warn()),
+        2 => (tr("Intoxiqué"), theme::accent()),
+        3 => ("Overdose", theme::bad()),
+        _ => (tr("Inconnu"), theme::muted()),
     }
 }
 
 /// (short label, color, flashing)
 pub fn annunciator(v: i32) -> (Color32, bool, &'static str) {
     match AnnunciatorState::try_from(v) {
-        Ok(AnnunciatorState::Nominal) => (theme::GOOD, false, "Nominal"),
-        Ok(AnnunciatorState::Off) => (theme::OFF, false, "Éteint"),
-        Ok(AnnunciatorState::MinorFlashing) => (theme::WARN, true, "Mineur (clignotant)"),
-        Ok(AnnunciatorState::MinorOn) => (theme::WARN, false, "Mineur"),
-        Ok(AnnunciatorState::MajorFlashing) => (theme::BAD, true, "Majeur (clignotant)"),
-        Ok(AnnunciatorState::MajorOn) => (theme::BAD, false, "Majeur"),
-        _ => (theme::OFF, false, "Inconnu"),
+        Ok(AnnunciatorState::Nominal) => (theme::good(), false, "Nominal"),
+        Ok(AnnunciatorState::Off) => (theme::off(), false, tr("Éteint")),
+        Ok(AnnunciatorState::MinorFlashing) => (theme::warn(), true, tr("Mineur (clignotant)")),
+        Ok(AnnunciatorState::MinorOn) => (theme::warn(), false, tr("Mineur")),
+        Ok(AnnunciatorState::MajorFlashing) => (theme::bad(), true, tr("Majeur (clignotant)")),
+        Ok(AnnunciatorState::MajorOn) => (theme::bad(), false, tr("Majeur")),
+        _ => (theme::off(), false, tr("Inconnu")),
     }
 }
 
 pub fn trigger_status(v: i32) -> (&'static str, Color32) {
     match TriggerGameActionStatus::try_from(v) {
-        Ok(TriggerGameActionStatus::Ok) => ("Déclenchée", theme::GOOD),
-        Ok(TriggerGameActionStatus::UnknownAction) => ("Action inconnue", theme::BAD),
+        Ok(TriggerGameActionStatus::Ok) => (tr("Déclenchée"), theme::good()),
+        Ok(TriggerGameActionStatus::UnknownAction) => (tr("Action inconnue"), theme::bad()),
         Ok(TriggerGameActionStatus::MapInactive) => {
-            ("Contexte inactif (pas disponible ici)", theme::WARN)
+            (tr("Contexte inactif (pas disponible ici)"), theme::warn())
         }
         Ok(TriggerGameActionStatus::RateLimited) => {
-            ("Trop rapide (ou maintien en cours)", theme::WARN)
+            (tr("Trop rapide (ou maintien en cours)"), theme::warn())
         }
-        Ok(TriggerGameActionStatus::Failed) => ("Échec", theme::BAD),
+        Ok(TriggerGameActionStatus::Failed) => (tr("Échec"), theme::bad()),
         Ok(TriggerGameActionStatus::HoldNotAllowed) => {
-            ("Maintien non autorisé pour cette action", theme::BAD)
+            (tr("Maintien non autorisé pour cette action"), theme::bad())
         }
-        Ok(TriggerGameActionStatus::Filtered) => ("Bloquée par le jeu (menu, cinématique…)", theme::WARN),
-        _ => ("Statut inconnu", theme::MUTED),
+        Ok(TriggerGameActionStatus::Filtered) => (tr("Bloquée par le jeu (menu, cinématique…)"), theme::warn()),
+        _ => (tr("Statut inconnu"), theme::muted()),
     }
 }
 
@@ -295,28 +297,28 @@ pub fn trigger_status(v: i32) -> (&'static str, Color32) {
 pub fn connection_status(s: &ConnectionStatus) -> (&'static str, Color32, String) {
     match s {
         ConnectionStatus::Disconnected => (
-            "Déconnecté",
-            theme::MUTED,
-            "Cliquez sur « Connecter » dans Paramètres.".into(),
+            tr("Déconnecté"),
+            theme::muted(),
+            tr("Cliquez sur « Connecter » dans Paramètres.").into(),
         ),
-        ConnectionStatus::Connecting => ("Connexion…", theme::WARN, "Connexion au jeu…".into()),
-        ConnectionStatus::Connected => ("Connecté", theme::GOOD, String::new()),
+        ConnectionStatus::Connecting => (tr("Connexion…"), theme::warn(), tr("Connexion au jeu…").into()),
+        ConnectionStatus::Connected => (tr("Connecté"), theme::good(), String::new()),
         ConnectionStatus::AuthFailed(m) => (
-            "Phrase secrète refusée",
-            theme::BAD,
-            format!("Vérifiez la Game Telemetry Passphrase dans Paramètres. ({m})"),
+            tr("Phrase secrète refusée"),
+            theme::bad(),
+            trf!("Vérifiez la Game Telemetry Passphrase dans Paramètres. ({m})", "Check the Game Telemetry Passphrase in Settings. ({m})"),
         ),
         ConnectionStatus::RateLimited(m) => (
-            "Limité",
-            theme::WARN,
-            format!("Trop de tentatives, nouvel essai sous peu. ({m})"),
+            tr("Limité"),
+            theme::warn(),
+            trf!("Trop de tentatives, nouvel essai sous peu. ({m})", "Too many attempts, retrying shortly. ({m})"),
         ),
         ConnectionStatus::Unavailable(m) => (
-            "Jeu indisponible",
-            theme::ACCENT,
-            format!("Jeu non lancé, télémétrie désactivée ou phrase secrète non générée. ({m})"),
+            tr("Jeu indisponible"),
+            theme::accent(),
+            trf!("Jeu non lancé, télémétrie désactivée ou phrase secrète non générée. ({m})", "Game not running, telemetry disabled or passphrase not generated. ({m})"),
         ),
-        ConnectionStatus::Error(m) => ("Erreur", theme::BAD, m.clone()),
+        ConnectionStatus::Error(m) => (tr("Erreur"), theme::bad(), m.clone()),
     }
 }
 

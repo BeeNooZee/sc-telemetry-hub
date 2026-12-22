@@ -12,16 +12,19 @@ use serde::{Deserialize, Serialize};
 
 mod alerts;
 mod archive;
+pub mod checklist;
+pub mod hub;
 pub mod fmt;
+pub mod i18n;
 mod logger;
 mod state;
 #[cfg(test)]
 mod tests;
 
-pub use alerts::{Alert, AlertKind, AlertMonitor, AlertSeverity};
-pub use archive::{HistoryTotals, SessionArchive};
+pub use alerts::{Alert, AlertKind, AlertMonitor, AlertRule, AlertRules, AlertSeverity, ThresholdSpec};
+pub use archive::{goal_eta_s, vehicle_totals, HistoryTotals, SessionArchive, VehicleTotals};
 pub use logger::SessionLogger;
-pub use state::SessionSummary;
+pub use state::{ContractRecord, SessionSummary, VehicleStats};
 
 /// Persisted user configuration (TOML in the OS config dir, e.g.
 /// %APPDATA%\sc-telemetry-hub\config.toml).
@@ -46,8 +49,42 @@ pub struct AppConfig {
     pub alert_sound: bool,
     /// Alert volume, 0-100
     pub alert_volume: u32,
+    pub language: i18n::Lang,
+    pub theme: ThemeId,
+    /// Main and highlight colors of the custom theme (RGB)
+    pub custom_primary: [u8; 3],
+    pub custom_accent: [u8; 3],
+    /// Animated starfield and scan line behind the panels
+    pub background_fx: bool,
+    /// Opaque panels and brighter secondary texts
+    pub high_contrast: bool,
     /// Action ids pinned at the top of the action pages, in the order they were added
     pub favorite_actions: Vec<String>,
+    /// Balance the player saves up to (0 = no goal), and what for
+    pub uec_goal: i64,
+    pub uec_goal_name: String,
+    /// Look for a newer release on GitHub at startup
+    pub check_updates: bool,
+    /// Alerts changed by the player
+    pub alert_rules: AlertRules,
+    /// Pages of the customizable hub
+    pub hub_pages: Vec<hub::HubPage>,
+}
+
+/// Color theme. The layout and the shapes are the same for all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeId {
+    /// Cyan and amber: the original look.
+    #[default]
+    Holo,
+    Amber,
+    Emerald,
+    Platinum,
+    Nebula,
+    Abyss,
+    /// Colors picked by the player.
+    Custom,
 }
 
 /// UI layout preset.
@@ -74,7 +111,18 @@ impl Default for AppConfig {
             alerts_enabled: true,
             alert_sound: true,
             alert_volume: 50,
+            language: i18n::Lang::Fr,
+            theme: ThemeId::Holo,
+            custom_primary: [62, 230, 255],
+            custom_accent: [255, 178, 62],
+            background_fx: true,
+            high_contrast: false,
             favorite_actions: Vec::new(),
+            uec_goal: 0,
+            uec_goal_name: String::new(),
+            check_updates: true,
+            alert_rules: AlertRules::default(),
+            hub_pages: hub::default_pages(),
         }
     }
 }
@@ -140,10 +188,35 @@ pub enum EventKind {
     System,
 }
 
+/// Milestones of the flight log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventTag {
+    Arrival,
+    VehicleEnter,
+    VehicleExit,
+    TakeOff,
+    Landing,
+    JumpStart,
+    JumpEnd,
+    /// Shields or hull going down
+    Damage,
+    Downed,
+    Death,
+    Respawn,
+    ContractStart,
+    ContractDone,
+    Money,
+    Crime,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventLogEntry {
     pub at: chrono::DateTime<chrono::Local>,
     pub kind: EventKind,
+    /// Milestones shown in the flight log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<EventTag>,
     pub message: String,
 }
 
@@ -219,6 +292,10 @@ pub struct SessionStats {
     /// Distinct location display names visited, in order
     pub locations_visited: Vec<String>,
     pub vehicles_used: Vec<String>,
+    /// Per-vehicle detail, in order of first use
+    pub vehicles: Vec<VehicleStats>,
+    /// Contracts finished, oldest first
+    pub contracts: Vec<ContractRecord>,
     /// Wall-clock time the session started (same moment as `started`)
     pub started_at: Option<chrono::DateTime<chrono::Local>>,
 }

@@ -1,5 +1,7 @@
 //! Main application: connection management, event draining and layout.
 
+use sc_core::i18n::tr;
+use sc_core::trf;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,7 +11,9 @@ use sc_client::{ClientConfig, ClientEvent, ConnectionStatus, TelemetryHandle};
 use sc_core::{AppConfig, DisplayMode, EventKind, TelemetryState};
 
 use crate::pages::{self, Page};
-use crate::{alert_overlay, audio, data, fmt, theme, widgets, window_mode};
+use crate::pages::history::LogbookRequest;
+use crate::pages::logbook::Logbook;
+use crate::{alert_overlay, audio, data, fmt, theme, update, widgets, window_mode};
 
 /// Max events drained per UI frame (keeps the UI responsive after a stall).
 const MAX_EVENTS_PER_FRAME: usize = 2_000;
@@ -31,7 +35,9 @@ const DEMO_PASSPHRASE: &str = "demo";
 /// Height of the Xeneon Edge top strip (touch targets ~50 px).
 const EDGE_BAR_HEIGHT: f32 = 64.0;
 /// Width of one Xeneon Edge tab.
-const EDGE_TAB_WIDTH: f32 = 112.0;
+const EDGE_TAB_WIDTH: f32 = 106.0;
+/// Changed settings are written once they have been stable for this long.
+const SAVE_AFTER: Duration = Duration::from_millis(800);
 
 /// Starts the sc-mock gRPC server on a free local port, for the whole app lifetime.
 /// Returns its endpoint, or None if the port could not be bound.
@@ -94,6 +100,14 @@ pub struct App {
     session: pages::session::SessionUi,
     history: pages::history::HistoryUi,
     settings: pages::settings::SettingsUi,
+    hub: pages::hub::HubUi,
+    checklists: pages::checklists::ChecklistsUi,
+    earnings: pages::earnings::EarningsUi,
+    updates: update::Updates,
+    /// Settings as last written, and when they started to differ.
+    saved: AppConfig,
+    changed_at: Option<Instant>,
+    checklists_saved: Instant,
 }
 
 impl App {
@@ -106,12 +120,12 @@ impl App {
     pub fn with_context(ctx: egui::Context, rt: tokio::runtime::Runtime, demo: bool, connect: bool) -> Self {
         let config = if connect { AppConfig::load() } else { AppConfig::default() };
         let demo = demo && connect;
+        sc_core::i18n::set_lang(config.language);
         let demo_endpoint = if demo { start_demo_server(&rt) } else { None };
         let state = TelemetryState::new(config.history_seconds);
         let mut app = Self {
             rt,
             ctx,
-            config,
             handle: None,
             rx: None,
             status: ConnectionStatus::Disconnected,
@@ -131,7 +145,20 @@ impl App {
             session: Default::default(),
             history: pages::history::HistoryUi::default(),
             settings: Default::default(),
+            hub: Default::default(),
+            checklists: pages::checklists::ChecklistsUi::load(
+                sc_core::checklist::Checklists::path().filter(|_| connect && !demo),
+            ),
+            earnings: Default::default(),
+            updates: Default::default(),
+            saved: config.clone(),
+            changed_at: None,
+            checklists_saved: Instant::now(),
+            config,
         };
+        if connect && !demo && app.config.check_updates {
+            app.updates.check(&app.ctx);
+        }
         app.actions.favorites = app.config.favorite_actions.clone();
         match &app.archive {
             Some(a) => {
@@ -213,6 +240,83 @@ impl App {
         }
     }
 
+    /// Follows the settings: language, colors, alert rules.
+    fn apply_settings(&mut self, ctx: &egui::Context) {
+        let mut renamed = Vec::new();
+        if sc_core::i18n::lang() != self.config.language {
+            sc_core::i18n::set_lang(self.config.language);
+            renamed = self.checklists.retranslate();
+        }
+        renamed.extend(self.checklists.settle_rename(ctx.egui_wants_keyboard_input()));
+        for (old, new) in renamed {
+            sc_core::hub::rename_checklist(&mut self.config.hub_pages, &old, &new);
+        }
+        theme::select(ctx, &self.config);
+        if self.state.alerts.rules != self.config.alert_rules {
+            self.state.alerts.rules = self.config.alert_rules.clone();
+        }
+    }
+
+    /// Writes changed settings after a short pause, and checklists right after a change.
+    /// The connection settings are only written by their own button.
+    fn auto_save(&mut self, now: Instant, force: bool) {
+        if self.config != self.saved {
+            let since = *self.changed_at.get_or_insert(now);
+            if force || now.saturating_duration_since(since) >= SAVE_AFTER {
+                let cfg = self.config.clone();
+                self.save_only(|c| {
+                    let kept = std::mem::replace(c, cfg);
+                    c.endpoint = kept.endpoint;
+                    c.passphrase = kept.passphrase;
+                    c.display_mode = kept.display_mode;
+                });
+                self.saved = self.config.clone();
+                self.changed_at = None;
+            }
+        }
+        if force || now.saturating_duration_since(self.checklists_saved) >= SAVE_AFTER {
+            self.checklists_saved = now;
+            self.checklists.save();
+        }
+    }
+
+    fn open_logbook(&mut self, req: LogbookRequest) {
+        let (summary, sample) = match req {
+            LogbookRequest::Running => (self.session_summary(), false),
+            LogbookRequest::Past(i) => match self.history.sessions().get(i) {
+                Some(s) => (s.clone(), self.history.is_sample()),
+                None => return,
+            },
+        };
+        let Some(from) = summary.started_at else { return };
+        if sample {
+            let entries = Logbook::sample(&summary);
+            self.history.logbook = Some(Logbook::new(summary, entries));
+            return;
+        }
+        // The first events are written just before the session starts.
+        let from = from - chrono::Duration::seconds(2);
+        let to = from + chrono::Duration::milliseconds((summary.duration_s * 1000.0) as i64 + 4_000);
+        let logged = match (&self.logger, req) {
+            (Some(l), _) => l.read(from, to),
+            (None, _) => Ok(Vec::new()),
+        };
+        let mut book = match logged {
+            Ok(e) => Logbook::new(summary, e),
+            Err(e) => {
+                let mut b = Logbook::new(summary, Vec::new());
+                b.error = Some(format!("{e:#}"));
+                b
+            }
+        };
+        if req == LogbookRequest::Running && book.entries.is_empty() {
+            // Demo mode, or the session log is off: what is still in memory.
+            let recent = self.state.events.iter().filter(|e| e.at >= from).cloned().collect();
+            book = Logbook::new(book.summary, recent);
+        }
+        self.history.logbook = Some(book);
+    }
+
     fn sound_alerts(&mut self) {
         let raised = self.state.alerts.drain_raised();
         if self.config.alerts_enabled && self.config.alert_sound {
@@ -258,9 +362,9 @@ impl App {
         if status != self.status {
             let (text, _, hint) = fmt::connection_status(&status);
             let msg = if hint.is_empty() {
-                format!("Connexion : {text}")
+                trf!("Connexion : {text}", "Connection: {text}")
             } else {
-                format!("Connexion : {text} — {hint}")
+                trf!("Connexion : {text} — {hint}", "Connection: {text} — {hint}")
             };
             self.state.push_event(EventKind::System, msg);
             self.status = status;
@@ -286,6 +390,7 @@ impl App {
             self.restart_session();
         }
         for f in frames {
+            self.checklists.update(&f);
             self.state.ingest(*f, now);
         }
         self.sound_alerts();
@@ -326,6 +431,24 @@ impl App {
         self.status = status;
     }
 
+    /// Opens a settings tab or the running logbook (screenshots).
+    pub fn show_for_display(&mut self, settings_tab: usize, logbook: bool) {
+        self.settings.set_tab_for_display(settings_tab);
+        if logbook {
+            self.open_logbook(LogbookRequest::Past(self.history.sessions().len().saturating_sub(1)));
+        }
+    }
+
+    /// Turns on the edit mode of the hub and the checklists (screenshots).
+    pub fn edit_for_display(&mut self) {
+        self.hub.edit_for_display();
+        self.checklists.edit_for_display();
+    }
+
+    pub fn checklists_for_display(&mut self) -> &mut pages::checklists::ChecklistsUi {
+        &mut self.checklists
+    }
+
     /// Fills the action pages without a server (screenshots).
     pub fn set_actions_for_display(&mut self, actions: Vec<sc_proto::TriggerableAction>, favorites: &[&str]) {
         self.actions.set_actions(actions);
@@ -337,9 +460,9 @@ impl App {
         let rect = ui.max_rect();
         // Strip background + bottom glow line.
         let p = ui.painter();
-        theme::vertical_gradient(p, rect, theme::alpha(theme::BG_TOP, 0.95), theme::alpha(theme::BG_DEEP, 0.75));
+        theme::vertical_gradient(p, rect, theme::alpha(theme::bg_top(), 0.95), theme::alpha(theme::bg_deep(), 0.75));
         let bl = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 1.0), rect.right_bottom());
-        theme::horizontal_gradient(p, bl, theme::alpha(theme::PRIMARY, 0.7), theme::alpha(theme::PRIMARY, 0.05));
+        theme::horizontal_gradient(p, bl, theme::alpha(theme::primary(), 0.7), theme::alpha(theme::primary(), 0.05));
 
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -349,14 +472,14 @@ impl App {
                 ui.label(
                     RichText::new(self.page.label().to_uppercase())
                         .font(theme::font_display(20.0))
-                        .color(theme::TEXT_BRIGHT)
+                        .color(theme::text_bright())
                         .extra_letter_spacing(2.0),
                 );
                 let loc = data::location(s)
                     .map(data::breadcrumb)
                     .filter(|b| !b.is_empty())
-                    .unwrap_or_else(|| "Position inconnue".into());
-                ui.label(RichText::new(format!("◇ {loc}")).font(theme::font_mono(12.5)).color(theme::MUTED));
+                    .unwrap_or_else(|| tr("Position inconnue").into());
+                ui.label(RichText::new(format!("◇ {loc}")).font(theme::font_mono(12.5)).color(theme::muted()));
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -364,39 +487,39 @@ impl App {
                 let (text, color, hint) = fmt::connection_status(&self.status);
                 let connected = self.status == ConnectionStatus::Connected;
                 let stale = connected && s.is_stale(now);
-                widgets::pill(ui, text, if stale { theme::WARN } else { color }).on_hover_text(&hint);
-                widgets::led_dot(ui, if stale { theme::WARN } else { color }, connected);
+                widgets::pill(ui, text, if stale { theme::warn() } else { color }).on_hover_text(&hint);
+                widgets::led_dot(ui, if stale { theme::warn() } else { color }, connected);
                 if self.demo {
-                    widgets::badge(ui, "Démo", theme::VIOLET);
+                    widgets::badge(ui, tr("Démo"), theme::violet());
                 }
                 chip_sep(ui);
 
                 let astate = data::actor_state(s);
                 let (cs, cc) = match astate.map(|a| a.crime_stat) {
-                    Some(0) => ("0".to_string(), theme::GOOD),
-                    Some(n) => (n.to_string(), theme::BAD),
-                    None => ("—".to_string(), theme::MUTED),
+                    Some(0) => ("0".to_string(), theme::good()),
+                    Some(n) => (n.to_string(), theme::bad()),
+                    None => ("—".to_string(), theme::muted()),
                 };
                 chip(ui, "CrimeStat", &cs, cc);
                 let uec = astate.map(|a| fmt::fmt_uec(a.uec_balance)).unwrap_or_else(|| "—".into());
-                chip(ui, "Solde", &uec, theme::ACCENT);
+                chip(ui, tr("Solde"), &uec, theme::accent());
                 let hz_color = if s.rate.hz >= 15.0 {
-                    theme::GOOD
+                    theme::good()
                 } else if s.rate.hz > 0.0 {
-                    theme::WARN
+                    theme::warn()
                 } else {
-                    theme::MUTED
+                    theme::muted()
                 };
-                chip(ui, "Flux", &format!("{:.0} Hz", s.rate.hz), hz_color);
+                chip(ui, tr("Flux"), &format!("{:.0} Hz", s.rate.hz), hz_color);
                 let shard = data::debug(s)
                     .and_then(|d| d.shard_name.clone().or_else(|| d.shard_id.clone()))
                     .unwrap_or_else(|| "—".into());
-                chip(ui, "Shard", &shard, theme::TEXT);
+                chip(ui, "Shard", &shard, theme::text());
                 let name = astate
                     .map(|a| a.player_name.as_str())
                     .filter(|n| !n.is_empty())
                     .unwrap_or("—");
-                chip(ui, "Pilote", name, theme::PRIMARY);
+                chip(ui, tr("Pilote"), name, theme::primary());
             });
         });
     }
@@ -404,8 +527,8 @@ impl App {
     fn side_nav(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let p = ui.painter();
-        theme::horizontal_gradient(p, rect, theme::alpha(theme::BG_DEEP, 0.92), theme::alpha(theme::BG_TOP, 0.80));
-        p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, theme::LINE));
+        theme::horizontal_gradient(p, rect, theme::alpha(theme::bg_deep(), 0.92), theme::alpha(theme::bg_top(), 0.80));
+        p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, theme::line()));
 
         // Logo.
         ui.add_space(14.0);
@@ -415,42 +538,45 @@ impl App {
             paint_emblem(ui, r);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = -2.0;
-                ui.label(RichText::new("SC").font(theme::font_display(18.0)).color(theme::PRIMARY).extra_letter_spacing(3.0));
-                ui.label(RichText::new("TELEMETRY HUB").font(theme::font_bold(12.0)).color(theme::MUTED).extra_letter_spacing(2.0));
+                ui.label(RichText::new("SC").font(theme::font_display(18.0)).color(theme::primary()).extra_letter_spacing(3.0));
+                ui.label(RichText::new("TELEMETRY HUB").font(theme::font_bold(12.0)).color(theme::muted()).extra_letter_spacing(2.0));
             });
         });
         ui.add_space(18.0);
 
         let time = ui.input(|i| i.time);
+        // Rows get thinner on a short window so every page stays reachable.
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let row_h = ((ui.available_height() - 84.0) / Page::ALL.len() as f32 - 2.0).clamp(24.0, 40.0);
         for (i, page) in Page::ALL.into_iter().enumerate() {
             let selected = self.page == page;
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
             let hovered = resp.hovered();
             let p = ui.painter();
             if selected {
-                theme::horizontal_gradient(p, r, theme::alpha(theme::PRIMARY, 0.20), Color32::TRANSPARENT);
+                theme::horizontal_gradient(p, r, theme::alpha(theme::primary(), 0.20), Color32::TRANSPARENT);
                 let bar = Rect::from_min_size(r.left_top(), Vec2::new(3.0, r.height()));
-                p.rect_filled(bar.expand2(Vec2::new(2.0, 0.0)), 0.0, theme::alpha(theme::PRIMARY, 0.25));
-                p.rect_filled(bar, 0.0, theme::PRIMARY);
+                p.rect_filled(bar.expand2(Vec2::new(2.0, 0.0)), 0.0, theme::alpha(theme::primary(), 0.25));
+                p.rect_filled(bar, 0.0, theme::primary());
                 // Moving tick on the right.
                 let y = r.top() + 6.0 + (r.height() - 12.0) * theme::pulse(time, 0.25);
-                p.line_segment([Pos2::new(r.right() - 10.0, y), Pos2::new(r.right() - 4.0, y)], Stroke::new(1.5, theme::PRIMARY));
+                p.line_segment([Pos2::new(r.right() - 10.0, y), Pos2::new(r.right() - 4.0, y)], Stroke::new(1.5, theme::primary()));
             } else if hovered {
-                theme::horizontal_gradient(p, r, theme::alpha(theme::PRIMARY, 0.08), Color32::TRANSPARENT);
+                theme::horizontal_gradient(p, r, theme::alpha(theme::primary(), 0.08), Color32::TRANSPARENT);
             }
             let color = if selected {
-                theme::TEXT_BRIGHT
+                theme::text_bright()
             } else if hovered {
-                theme::TEXT
+                theme::text()
             } else {
-                theme::MUTED
+                theme::muted()
             };
             p.text(
                 Pos2::new(r.left() + 18.0, r.center().y),
                 Align2::LEFT_CENTER,
                 format!("{:02}", i + 1),
                 theme::font_mono(12.0),
-                if selected { theme::PRIMARY } else { theme::alpha(theme::MUTED, 0.6) },
+                if selected { theme::primary() } else { theme::alpha(theme::muted(), 0.6) },
             );
             p.text(
                 Pos2::new(r.left() + 46.0, r.center().y),
@@ -468,17 +594,23 @@ impl App {
         }
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            let roomy = ui.available_height() > 150.0;
+            let roomy = ui.available_height() > 190.0;
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.add_space(16.0);
-                if widgets::hud_button(ui, "Mode Xeneon Edge", theme::ACCENT)
-                    .on_hover_text("Passer à l'affichage 2560x720 tactile (F9)")
+                if widgets::hud_button(ui, tr("Mode Xeneon Edge"), theme::accent())
+                    .on_hover_text(tr("Passer à l'affichage 2560x720 tactile (F9)"))
                     .clicked()
                 {
                     self.toggle_display_mode();
                 }
             });
+            if let Some(v) = self.updates.available() {
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    update_button(ui, v);
+                });
+            }
             if !roomy {
                 return;
             }
@@ -486,21 +618,21 @@ impl App {
             let small = |ui: &mut Ui, t: String| {
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
-                    ui.label(RichText::new(t).font(theme::font_mono(11.5)).color(theme::alpha(theme::MUTED, 0.8)));
+                    ui.label(RichText::new(t).font(theme::font_mono(11.5)).color(theme::alpha(theme::muted(), 0.8)));
                 });
             };
             small(ui, format!("BUILD v{}  ·  API TELEMETRY v1", env!("CARGO_PKG_VERSION")));
-            small(ui, format!("TRAMES {}  ·  PERDUES {}", self.state.rate.total, self.state.rate.dropped));
+            small(ui, trf!("TRAMES {}  ·  PERDUES {}", "FRAMES {}  ·  LOST {}", self.state.rate.total, self.state.rate.dropped));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(16.0);
                 let w = ui.available_width() - 16.0;
                 ui.allocate_ui(Vec2::new(w, 10.0), |ui| {
                     let r = (self.state.rate.hz / 20.0).clamp(0.0, 1.0) as f32;
-                    widgets::seg_bar(ui, r, theme::PRIMARY, 6.0, 20);
+                    widgets::seg_bar(ui, r, theme::primary(), 6.0, 20);
                 });
             });
-            small(ui, "LIAISON TÉLÉMÉTRIE".into());
+            small(ui, tr("LIAISON TÉLÉMÉTRIE").into());
         });
     }
 
@@ -547,9 +679,9 @@ impl App {
     fn edge_bar(&mut self, ui: &mut Ui, now: Instant) {
         let rect = ui.max_rect().expand2(Vec2::new(12.0, 6.0));
         let p = ui.painter();
-        theme::vertical_gradient(p, rect, theme::alpha(theme::BG_TOP, 0.95), theme::alpha(theme::BG_DEEP, 0.80));
+        theme::vertical_gradient(p, rect, theme::alpha(theme::bg_top(), 0.95), theme::alpha(theme::bg_deep(), 0.80));
         let bl = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 1.0), rect.right_bottom());
-        theme::horizontal_gradient(p, bl, theme::alpha(theme::PRIMARY, 0.7), theme::alpha(theme::PRIMARY, 0.05));
+        theme::horizontal_gradient(p, bl, theme::alpha(theme::primary(), 0.7), theme::alpha(theme::primary(), 0.05));
 
         let ctx = ui.ctx().clone();
         let mut toggle_full = false;
@@ -568,11 +700,11 @@ impl App {
                 let p = ui.painter();
                 let pts = widgets::chamfer(r, 9.0);
                 let (fill, border, text) = if selected {
-                    (theme::alpha(theme::PRIMARY, 0.22), theme::PRIMARY, theme::TEXT_BRIGHT)
+                    (theme::alpha(theme::primary(), 0.22), theme::primary(), theme::text_bright())
                 } else if resp.hovered() || resp.is_pointer_button_down_on() {
-                    (theme::alpha(theme::PRIMARY, 0.10), theme::LINE_BRIGHT, theme::TEXT)
+                    (theme::alpha(theme::primary(), 0.10), theme::line_bright(), theme::text())
                 } else {
-                    (theme::alpha(theme::PANEL, 0.7), theme::LINE, theme::MUTED)
+                    (theme::alpha(theme::panel(), 0.7), theme::line(), theme::muted())
                 };
                 p.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
                 p.add(egui::Shape::closed_line(pts, Stroke::new(if selected { 1.5 } else { 1.0 }, border)));
@@ -581,7 +713,7 @@ impl App {
                     let w = r.width() * (0.35 + 0.15 * theme::pulse(time, 0.5));
                     p.line_segment(
                         [Pos2::new(r.center().x - w / 2.0, y), Pos2::new(r.center().x + w / 2.0, y)],
-                        Stroke::new(2.0, theme::PRIMARY),
+                        Stroke::new(2.0, theme::primary()),
                     );
                 }
                 p.text(
@@ -600,47 +732,50 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 // Fullscreen toggle (touch-size).
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                if widgets::hud_button(ui, if full { "Fenêtre" } else { "Plein écran" }, theme::PRIMARY)
+                if widgets::hud_button(ui, if full { tr("Fenêtre") } else { tr("Plein écran") }, theme::primary())
                     .on_hover_text("F11")
                     .clicked()
                 {
                     toggle_full = true;
                 }
-                if widgets::hud_button(ui, "Mode PC", theme::ACCENT)
-                    .on_hover_text("Passer à l'affichage pour écran d'ordinateur (F9)")
+                if widgets::hud_button(ui, tr("Mode PC"), theme::accent())
+                    .on_hover_text(tr("Passer à l'affichage pour écran d'ordinateur (F9)"))
                     .clicked()
                 {
                     toggle_mode = true;
                 }
+                if let Some(v) = self.updates.available() {
+                    update_button(ui, v);
+                }
                 let (text, color, hint) = fmt::connection_status(&self.status);
                 let connected = self.status == ConnectionStatus::Connected;
                 let stale = connected && self.state.is_stale(now);
-                widgets::pill(ui, text, if stale { theme::WARN } else { color }).on_hover_text(&hint);
-                widgets::led_dot(ui, if stale { theme::WARN } else { color }, connected);
+                widgets::pill(ui, text, if stale { theme::warn() } else { color }).on_hover_text(&hint);
+                widgets::led_dot(ui, if stale { theme::warn() } else { color }, connected);
                 if self.demo {
-                    widgets::badge(ui, "Démo", theme::VIOLET);
+                    widgets::badge(ui, tr("Démo"), theme::violet());
                 }
                 chip_sep(ui);
                 let s = &self.state;
                 let astate = data::actor_state(s);
                 let (cs, cc) = match astate.map(|a| a.crime_stat) {
-                    Some(0) => ("0".to_string(), theme::GOOD),
-                    Some(n) => (n.to_string(), theme::BAD),
-                    None => ("—".to_string(), theme::MUTED),
+                    Some(0) => ("0".to_string(), theme::good()),
+                    Some(n) => (n.to_string(), theme::bad()),
+                    None => ("—".to_string(), theme::muted()),
                 };
                 chip(ui, "CrimeStat", &cs, cc);
                 let uec = astate.map(|a| fmt::fmt_uec(a.uec_balance)).unwrap_or_else(|| "—".into());
-                chip(ui, "Solde", &uec, theme::ACCENT);
+                chip(ui, tr("Solde"), &uec, theme::accent());
                 let loc = data::location(s)
                     .and_then(|l| l.hierarchy.last())
                     .map(|l| data::location_name(l).to_string())
                     .unwrap_or_else(|| "—".into());
-                chip(ui, "Position", &loc, theme::TEXT);
+                chip(ui, tr("Position"), &loc, theme::text());
                 let name = astate
                     .map(|a| a.player_name.as_str())
                     .filter(|n| !n.is_empty())
                     .unwrap_or("—");
-                chip(ui, "Pilote", name, theme::PRIMARY);
+                chip(ui, tr("Pilote"), name, theme::primary());
             });
         });
         if toggle_full {
@@ -653,8 +788,10 @@ impl App {
 
     /// Draws the whole UI into `ui` (used by eframe and by the offline renderer).
     pub fn draw(&mut self, ui: &mut Ui) {
-        self.drain_events();
         let ctx = ui.ctx().clone();
+        self.apply_settings(&ctx);
+        self.updates.poll();
+        self.drain_events();
         self.apply_window_level(&ctx);
         theme::paint_background(&ctx);
         let now = Instant::now();
@@ -706,6 +843,22 @@ impl App {
                         pages::header(ui, Page::EdgeHud.label(), stale);
                         pages::edge_hud::show(ui, &self.state);
                     }
+                    Page::Hub => {
+                        pages::header(ui, Page::Hub.label(), stale);
+                        let mut hub_pages = std::mem::take(&mut self.config.hub_pages);
+                        let goal = pages::earnings::GoalView::new(&self.config, &self.state, self.history.sessions());
+                        let client = self.client_config();
+                        let mut d = pages::hub::HubData {
+                            state: &mut self.state,
+                            checklists: &mut self.checklists,
+                            actions: &mut self.actions,
+                            goal,
+                            rt: &self.rt,
+                            client,
+                        };
+                        pages::hub::show(ui, &mut hub_pages, &mut self.hub, &mut d);
+                        self.config.hub_pages = hub_pages;
+                    }
                     Page::Deck => {
                         let cfg = self.client_config();
                         pages::actions::show_deck(ui, &mut self.actions, &self.rt, &cfg);
@@ -729,6 +882,19 @@ impl App {
                                         let cfg = self.client_config();
                                         pages::actions::show(ui, &mut self.actions, &self.rt, &cfg)
                                     }
+                                    Page::Checklists => pages::checklists::show(ui, &mut self.checklists),
+                                    Page::Earnings => pages::earnings::show(
+                                        ui,
+                                        &mut self.config,
+                                        &self.state,
+                                        self.history.sessions(),
+                                        &mut self.earnings,
+                                    ),
+                                    Page::Hangar => {
+                                        let running = self.session_summary();
+                                        let sample = self.history.is_sample();
+                                        pages::hangar::show(ui, &self.state, &running, self.history.sessions(), sample)
+                                    }
                                     Page::Performance => pages::performance::show(ui, &self.state),
                                     Page::Settings => {
                                         request = pages::settings::show(
@@ -736,10 +902,11 @@ impl App {
                                             &mut self.config,
                                             &mut self.state,
                                             &self.status,
+                                            &self.updates.state,
                                             &mut self.settings,
                                         )
                                     }
-                                    Page::Journal | Page::EdgeHud | Page::Deck => {}
+                                    Page::Journal | Page::EdgeHud | Page::Deck | Page::Hub => {}
                                 }
                                 ui.add_space(16.0);
                             });
@@ -753,6 +920,13 @@ impl App {
         if std::mem::take(&mut self.actions.favorites_dirty) {
             self.save_favorites();
         }
+        if let Some(req) = self.history.logbook_request.take() {
+            self.open_logbook(req);
+        }
+        if std::mem::take(&mut self.settings.check_update) {
+            self.updates.check(&ctx);
+        }
+        self.auto_save(now, false);
         if std::mem::take(&mut self.settings.test_sound) {
             self.audio.play(sc_core::AlertKind::HullCritical, self.config.alert_volume);
         }
@@ -772,23 +946,31 @@ impl App {
     }
 }
 
+/// Notice of a new version: opens the download page.
+fn update_button(ui: &mut Ui, version: &str) {
+    let label = trf!("Mise à jour {version}", "Update {version}");
+    if widgets::hud_button(ui, &label, theme::good()).on_hover_text(tr("Ouvrir la page de téléchargement")).clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(update::RELEASES));
+    }
+}
+
 /// Small "LABEL / value" chip for the top bar (laid out right-to-left), painted manually
 /// so it never wraps.
 fn chip(ui: &mut Ui, label: &str, value: &str, color: Color32) {
-    let lg = ui.painter().layout_no_wrap(label.to_uppercase(), theme::font_bold(11.0), theme::MUTED);
+    let lg = ui.painter().layout_no_wrap(label.to_uppercase(), theme::font_bold(11.0), theme::muted());
     let vg = ui.painter().layout_no_wrap(value.to_owned(), theme::font_mono(15.0), color);
     let w = lg.size().x.max(vg.size().x);
     let h = lg.size().y + vg.size().y;
     let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter();
-    p.galley(Pos2::new(r.right() - lg.size().x, r.top()), lg, theme::MUTED);
+    p.galley(Pos2::new(r.right() - lg.size().x, r.top()), lg, theme::muted());
     p.galley(Pos2::new(r.right() - vg.size().x, r.top() + h - vg.size().y), vg, color);
     chip_sep(ui);
 }
 
 fn chip_sep(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 30.0), Sense::hover());
-    ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0, theme::LINE));
+    ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0, theme::line()));
 }
 
 /// Hexagonal emblem with a rotating inner arc.
@@ -802,7 +984,7 @@ fn paint_emblem(ui: &Ui, r: Rect) {
             c + Vec2::new(a.cos(), a.sin()) * rad
         })
         .collect();
-    p.add(egui::Shape::convex_polygon(hex.clone(), theme::alpha(theme::PRIMARY, 0.10), Stroke::new(1.5, theme::PRIMARY)));
+    p.add(egui::Shape::convex_polygon(hex.clone(), theme::alpha(theme::primary(), 0.10), Stroke::new(1.5, theme::primary())));
     let t = ui.input(|i| i.time) as f32;
     let arc: Vec<Pos2> = (0..=20)
         .map(|i| {
@@ -810,8 +992,8 @@ fn paint_emblem(ui: &Ui, r: Rect) {
             c + Vec2::new(a.cos(), a.sin()) * rad * 0.55
         })
         .collect();
-    p.add(egui::Shape::line(arc, Stroke::new(2.0, theme::ACCENT)));
-    p.circle_filled(c, 2.5, theme::TEXT_BRIGHT);
+    p.add(egui::Shape::line(arc, Stroke::new(2.0, theme::accent())));
+    p.circle_filled(c, 2.5, theme::text_bright());
 }
 
 impl eframe::App for App {
@@ -820,12 +1002,13 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::BG_DEEP.to_normalized_gamma_f32()
+        theme::bg_deep().to_normalized_gamma_f32()
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.auto_save(Instant::now(), true);
         self.archive_session();
         if let Some(h) = self.handle.take() {
             h.shutdown();

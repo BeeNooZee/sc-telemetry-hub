@@ -1,5 +1,7 @@
 //! `TelemetryState` implementation: frame ingestion, frame rate, session stats, derived events.
 
+use crate::i18n::tr;
+use crate::trf;
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -11,7 +13,7 @@ use sc_proto::{
 };
 
 use crate::fmt::{fmt_decimal, fmt_uec, fmt_uec_delta, label_game_state, label_master_mode};
-use crate::{EventKind, EventLogEntry, History, SessionStats, TelemetryState};
+use crate::{EventKind, EventLogEntry, EventTag, History, SessionStats, TelemetryState};
 
 /// Max entries kept in `TelemetryState::events`.
 pub const MAX_EVENTS: usize = 500;
@@ -31,6 +33,8 @@ const VEHICLE_EXIT_DEBOUNCE: Duration = Duration::from_secs(1);
 const CONTRACT_PAYOUT_WINDOW: Duration = Duration::from_secs(15);
 /// uec_per_hour is only computed after this much session time.
 const MIN_RATE_DURATION: Duration = Duration::from_secs(60);
+/// A death this soon after leaving a vehicle is attributed to it.
+const DEATH_ABOARD: Duration = Duration::from_secs(5);
 
 /// Threshold alarm with hysteresis.
 #[derive(Debug, Default, Clone, Copy)]
@@ -80,6 +84,9 @@ pub(crate) struct Tracker {
     qt_state: Option<i32>,
     qt_destination: Option<String>,
     gear: Option<i32>,
+    landed: Option<bool>,
+    /// Last vehicle controlled and when, to attribute a death.
+    last_vehicle: Option<(String, Instant)>,
     shields_low: Alarm,
     hull_band: u8,
 
@@ -89,7 +96,12 @@ pub(crate) struct Tracker {
     contract_key: Option<String>,
     objective: Option<String>,
     completed_contracts: HashSet<String>,
-    untracked_contract: Option<(String, String, Instant)>,
+    /// When the tracked contract was first seen.
+    contract_since: Option<Instant>,
+    /// Index in `session.contracts` of a finished contract still waiting for its payout.
+    unpaid: Option<(usize, Instant)>,
+    /// Key, title, when it stopped being tracked, how long it had been tracked.
+    untracked_contract: Option<(String, String, Instant, f64)>,
 
     health_low: Alarm,
     oxygen_low: Alarm,
@@ -108,9 +120,41 @@ impl Tracker {
         self.qt_state = None;
         self.qt_destination = None;
         self.gear = None;
+        self.landed = None;
         self.shields_low = Alarm::default();
         self.hull_band = 0;
     }
+}
+
+/// What was done with one vehicle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VehicleStats {
+    pub name: String,
+    pub manufacturer: String,
+    /// Time at the controls, quantum travel included
+    pub time_s: f64,
+    pub quantum_s: f64,
+    /// Quantum travel included
+    pub distance_m: f64,
+    /// Quantum travel excluded
+    pub max_speed: f32,
+    pub max_g: f32,
+    pub quantum_jumps: u32,
+    pub landings: u32,
+    pub deaths: u32,
+}
+
+/// A contract finished during the session.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContractRecord {
+    pub at: Option<chrono::DateTime<chrono::Local>>,
+    pub title: String,
+    /// Balance increase seen right after the end; None if there was none.
+    pub payout: Option<i64>,
+    /// Time since it was first tracked
+    pub duration_s: f64,
 }
 
 /// Serializable summary of [`SessionStats`] (durations in seconds).
@@ -138,6 +182,8 @@ pub struct SessionSummary {
     pub max_crime_stat: u32,
     pub locations_visited: Vec<String>,
     pub vehicles_used: Vec<String>,
+    pub vehicles: Vec<VehicleStats>,
+    pub contracts: Vec<ContractRecord>,
 }
 
 #[derive(Serialize)]
@@ -148,6 +194,15 @@ struct SessionExport<'a> {
 }
 
 impl SessionStats {
+    /// Stats of a vehicle, created on first use.
+    fn vehicle_mut(&mut self, name: &str) -> &mut VehicleStats {
+        let i = self.vehicles.iter().position(|v| v.name == name).unwrap_or_else(|| {
+            self.vehicles.push(VehicleStats { name: name.to_string(), ..Default::default() });
+            self.vehicles.len() - 1
+        });
+        &mut self.vehicles[i]
+    }
+
     /// Session duration so far (zero if not started).
     pub fn duration(&self, now: Instant) -> Duration {
         self.started
@@ -178,6 +233,8 @@ impl SessionStats {
             max_crime_stat: self.max_crime_stat,
             locations_visited: self.locations_visited.clone(),
             vehicles_used: self.vehicles_used.clone(),
+            vehicles: self.vehicles.clone(),
+            contracts: self.contracts.clone(),
         }
     }
 }
@@ -214,9 +271,18 @@ impl TelemetryState {
 
     /// Add a system/info event (e.g. connection status changes from the app).
     pub fn push_event(&mut self, kind: EventKind, message: impl Into<String>) {
+        self.push(kind, None, message);
+    }
+
+    fn push_tagged(&mut self, kind: EventKind, tag: EventTag, message: impl Into<String>) {
+        self.push(kind, Some(tag), message);
+    }
+
+    fn push(&mut self, kind: EventKind, tag: Option<EventTag>, message: impl Into<String>) {
         let entry = EventLogEntry {
             at: chrono::Local::now(),
             kind,
+            tag,
             message: message.into(),
         };
         tracing::debug!(?kind, "{}", entry.message);
@@ -266,6 +332,8 @@ impl TelemetryState {
         tr.last_sample_t = None;
         tr.completed_contracts.clear();
         tr.untracked_contract = None;
+        tr.unpaid = None;
+        tr.last_vehicle = None;
         // Restart the session immediately if we are in game.
         if tr.game_state == Some(GameState::InGame as i32) {
             self.session.started = Some(now);
@@ -341,7 +409,7 @@ impl TelemetryState {
                 Some(_) => {
                     self.push_event(
                         EventKind::System,
-                        "Flux de télémétrie réinitialisé (redémarrage du jeu ?)",
+                        tr("Flux de télémétrie réinitialisé (redémarrage du jeu ?)"),
                     );
                 }
                 None => {}
@@ -379,7 +447,7 @@ impl TelemetryState {
         let t = now.saturating_duration_since(t0).as_secs_f64();
 
         let in_game = self.process_game(&frame, now);
-        self.process_game_events(&frame);
+        self.process_game_events(&frame, now);
         self.process_actor(&frame, now, in_game);
         self.process_vehicle(&frame, now);
         self.track_quantum_distance(&frame);
@@ -414,7 +482,7 @@ impl TelemetryState {
                 .or_else(|| d.shard_id.clone().filter(|s| !s.is_empty()));
             if let Some(s) = shard {
                 if self.tracker.shard.as_deref() != Some(s.as_str()) {
-                    self.push_event(EventKind::System, format!("Shard : {s}"));
+                    self.push_event(EventKind::System, trf!("Shard : {s}", "Shard: {s}"));
                     self.tracker.shard = Some(s);
                 }
             }
@@ -422,7 +490,7 @@ impl TelemetryState {
         in_game
     }
 
-    fn process_game_events(&mut self, frame: &TelemetryStreamResponse) {
+    fn process_game_events(&mut self, frame: &TelemetryStreamResponse, now: Instant) {
         let Some(ev) = &frame.events else { return };
         let seat = frame
             .actor
@@ -431,31 +499,40 @@ impl TelemetryState {
             .map(|s| s.seat_name.clone())
             .unwrap_or_default();
         for e in &ev.events {
+            let mut tag = None;
             let msg = match GameEventType::try_from(e.r#type) {
-                Ok(GameEventType::ActorSpawn) => "Apparition du personnage".to_string(),
+                Ok(GameEventType::ActorSpawn) => tr("Apparition du personnage").to_string(),
                 Ok(GameEventType::ActorDead) => {
                     self.session.deaths += 1;
-                    "Mort du personnage".to_string()
+                    tag = Some(EventTag::Death);
+                    let ship = self.tracker.last_vehicle.as_ref();
+                    if let Some((name, _)) = ship.filter(|(_, at)| now.saturating_duration_since(*at) <= DEATH_ABOARD) {
+                        let name = name.clone();
+                        self.session.vehicle_mut(&name).deaths += 1;
+                    }
+                    tr("Mort du personnage").to_string()
                 }
                 Ok(GameEventType::ActorDowned) => {
                     self.session.downs += 1;
-                    "Personnage à terre".to_string()
+                    tag = Some(EventTag::Downed);
+                    tr("Personnage à terre").to_string()
                 }
                 Ok(GameEventType::ActorRespawn) => {
                     self.session.respawns += 1;
-                    "Réapparition".to_string()
+                    tag = Some(EventTag::Respawn);
+                    tr("Réapparition").to_string()
                 }
                 Ok(GameEventType::ActorEnterSeat) => {
                     if seat.is_empty() {
-                        "Entrée dans un siège".to_string()
+                        tr("Entrée dans un siège").to_string()
                     } else {
-                        format!("Entrée dans le siège : {seat}")
+                        trf!("Entrée dans le siège : {seat}", "Took the seat: {seat}")
                     }
                 }
-                Ok(GameEventType::ActorLeaveSeat) => "Sortie du siège".to_string(),
-                _ => format!("Événement de jeu inconnu ({})", e.r#type),
+                Ok(GameEventType::ActorLeaveSeat) => tr("Sortie du siège").to_string(),
+                _ => trf!("Événement de jeu inconnu ({})", "Unknown game event ({})", e.r#type),
             };
-            self.push_event(EventKind::Game, msg);
+            self.push(EventKind::Game, tag, msg);
         }
     }
 
@@ -468,7 +545,7 @@ impl TelemetryState {
                 if let Some(last) = loc.hierarchy.last().filter(|l| !l.display_name.is_empty()) {
                     let name = last.display_name.clone();
                     if self.tracker.location.as_deref() != Some(name.as_str()) {
-                        self.push_event(EventKind::Location, format!("Arrivée : {name}"));
+                        self.push_tagged(EventKind::Location, EventTag::Arrival, trf!("Arrivée : {name}", "Arrived: {name}"));
                         push_unique(&mut self.session.locations_visited, &name);
                         self.tracker.location = Some(name);
                     }
@@ -481,8 +558,8 @@ impl TelemetryState {
                 if let Some(prev) = &self.tracker.jurisdiction {
                     if *prev != jur {
                         let msg = match &jur {
-                            Some(j) => format!("Juridiction : {j}"),
-                            None => "Hors de toute juridiction".to_string(),
+                            Some(j) => trf!("Juridiction : {j}", "Jurisdiction: {j}"),
+                            None => tr("Hors de toute juridiction").to_string(),
                         };
                         self.push_event(EventKind::Location, msg);
                     }
@@ -491,9 +568,9 @@ impl TelemetryState {
                 let az = loc.armistice_zone;
                 if self.tracker.armistice != Some(az) {
                     if az {
-                        self.push_event(EventKind::Location, "Entrée en zone d'armistice");
+                        self.push_event(EventKind::Location, tr("Entrée en zone d'armistice"));
                     } else if self.tracker.armistice.is_some() {
-                        self.push_event(EventKind::Location, "Sortie de la zone d'armistice");
+                        self.push_event(EventKind::Location, tr("Sortie de la zone d'armistice"));
                     }
                     self.tracker.armistice = Some(az);
                 }
@@ -509,11 +586,12 @@ impl TelemetryState {
                             d.contract_id.clone()
                         };
                         if self.tracker.contract_key.as_deref() != Some(key.as_str()) {
-                            self.push_event(
-                                EventKind::Economy,
-                                format!("Nouveau contrat suivi : {}", d.title),
+                            self.push_tagged(
+                                EventKind::Economy, EventTag::ContractStart,
+                                trf!("Nouveau contrat suivi : {}", "New tracked contract: {}", d.title),
                             );
                             self.tracker.contract_key = Some(key.clone());
+                            self.tracker.contract_since = Some(now);
                             self.tracker.objective = None;
                         }
                         let obj = d
@@ -524,7 +602,7 @@ impl TelemetryState {
                         if obj.is_some() && obj != self.tracker.objective {
                             self.push_event(
                                 EventKind::Economy,
-                                format!("Objectif : {}", obj.as_deref().unwrap_or_default()),
+                                trf!("Objectif : {}", "Objective: {}", obj.as_deref().unwrap_or_default()),
                             );
                         }
                         if obj.is_some() {
@@ -535,9 +613,11 @@ impl TelemetryState {
                             && self.tracker.completed_contracts.insert(key)
                         {
                             self.session.contracts_completed += 1;
-                            self.push_event(
-                                EventKind::Economy,
-                                format!("Contrat terminé : {}", d.title),
+                            let since = self.tracker.contract_since.unwrap_or(now);
+                            self.record_contract(&d.title, now.saturating_duration_since(since).as_secs_f64(), None, now);
+                            self.push_tagged(
+                                EventKind::Economy, EventTag::ContractDone,
+                                trf!("Contrat terminé : {}", "Contract completed: {}", d.title),
                             );
                         }
                         self.contract = Some(d.clone());
@@ -546,12 +626,14 @@ impl TelemetryState {
                 None => {
                     if let Some(c) = self.contract.take() {
                         let key = self.tracker.contract_key.take().unwrap_or_default();
+                        let since = self.tracker.contract_since.take().unwrap_or(now);
+                        let tracked_s = now.saturating_duration_since(since).as_secs_f64();
                         if !self.tracker.completed_contracts.contains(&key) {
-                            self.tracker.untracked_contract = Some((key, c.title.clone(), now));
+                            self.tracker.untracked_contract = Some((key, c.title.clone(), now, tracked_s));
                         }
                         self.push_event(
                             EventKind::Economy,
-                            format!("Contrat plus suivi : {}", c.title),
+                            trf!("Contrat plus suivi : {}", "Contract no longer tracked: {}", c.title),
                         );
                     }
                     self.tracker.contract_key = None;
@@ -567,19 +649,28 @@ impl TelemetryState {
             }
             if let Some(prev) = self.tracker.uec {
                 if prev != bal && had_start {
-                    self.push_event(
-                        EventKind::Economy,
-                        format!("{} (solde : {})", fmt_uec_delta(bal - prev), fmt_uec(bal)),
+                    self.push_tagged(
+                        EventKind::Economy, EventTag::Money,
+                        trf!("{} (solde : {})", "{} (balance: {})", fmt_uec_delta(bal - prev), fmt_uec(bal)),
                     );
                     if bal > prev {
-                        if let Some((key, title, at)) = self.tracker.untracked_contract.take() {
+                        // A finished contract first, else one that has just stopped being tracked.
+                        let unpaid = self.tracker.unpaid.take();
+                        if let Some((i, _)) =
+                            unpaid.filter(|(_, at)| now.saturating_duration_since(*at) <= CONTRACT_PAYOUT_WINDOW)
+                        {
+                            if let Some(c) = self.session.contracts.get_mut(i) {
+                                c.payout = Some(bal - prev);
+                            }
+                        } else if let Some((key, title, at, tracked_s)) = self.tracker.untracked_contract.take() {
                             if now.saturating_duration_since(at) <= CONTRACT_PAYOUT_WINDOW
                                 && self.tracker.completed_contracts.insert(key)
                             {
                                 self.session.contracts_completed += 1;
-                                self.push_event(
-                                    EventKind::Economy,
-                                    format!("Contrat terminé : {title}"),
+                                self.record_contract(&title, tracked_s, Some(bal - prev), now);
+                                self.push_tagged(
+                                    EventKind::Economy, EventTag::ContractDone,
+                                    trf!("Contrat terminé : {title}", "Contract completed: {title}"),
                                 );
                             }
                         }
@@ -590,7 +681,7 @@ impl TelemetryState {
                 .tracker
                 .untracked_contract
                 .as_ref()
-                .is_some_and(|(_, _, at)| now.saturating_duration_since(*at) > CONTRACT_PAYOUT_WINDOW)
+                .is_some_and(|(_, _, at, _)| now.saturating_duration_since(*at) > CONTRACT_PAYOUT_WINDOW)
             {
                 self.tracker.untracked_contract = None;
             }
@@ -604,9 +695,9 @@ impl TelemetryState {
             let cs = st.crime_stat;
             if let Some(prev) = self.tracker.crime {
                 if prev != cs {
-                    self.push_event(
-                        EventKind::Economy,
-                        format!("CrimeStat : {prev} › {cs}"),
+                    self.push_tagged(
+                        EventKind::Economy, EventTag::Crime,
+                        trf!("CrimeStat : {prev} › {cs}", "CrimeStat: {prev} › {cs}"),
                     );
                 }
             }
@@ -617,35 +708,35 @@ impl TelemetryState {
         if let Some(v) = &actor.vitals {
             if let Some(r) = v.health.as_ref().and_then(ratio) {
                 if self.tracker.health_low.below(r, 0.30, 0.35) == Some(true) {
-                    self.push_event(EventKind::Vitals, format!("Santé faible ({})", pct(r)));
+                    self.push_event(EventKind::Vitals, trf!("Santé faible ({})", "Health low ({})", pct(r)));
                 }
             }
             if let Some(r) = v.oxygen.as_ref().and_then(ratio) {
                 if self.tracker.oxygen_low.below(r, 0.25, 0.30) == Some(true) {
-                    self.push_event(EventKind::Vitals, format!("Oxygène faible ({})", pct(r)));
+                    self.push_event(EventKind::Vitals, trf!("Oxygène faible ({})", "Oxygen low ({})", pct(r)));
                 }
             }
             if let Some(r) = v.hunger.as_ref().and_then(ratio) {
                 if self.tracker.hunger_low.below(r, 0.20, 0.25) == Some(true) {
-                    self.push_event(EventKind::Vitals, format!("Faim ({})", pct(r)));
+                    self.push_event(EventKind::Vitals, trf!("Faim ({})", "Hunger ({})", pct(r)));
                 }
             }
             if let Some(r) = v.thirst.as_ref().and_then(ratio) {
                 if self.tracker.thirst_low.below(r, 0.20, 0.25) == Some(true) {
-                    self.push_event(EventKind::Vitals, format!("Soif ({})", pct(r)));
+                    self.push_event(EventKind::Vitals, trf!("Soif ({})", "Thirst ({})", pct(r)));
                 }
             }
             if let Some(temp) = v.body_temperature.as_ref().map(|g| g.current).filter(|&c| c != 0.0) {
                 if self.tracker.temp_low.below(temp, 35.0, 35.5) == Some(true) {
                     self.push_event(
                         EventKind::Vitals,
-                        format!("Hypothermie ({} °C)", fmt_decimal(temp.into(), 1)),
+                        trf!("Hypothermie ({} °C)", "Hypothermia ({} °C)", fmt_decimal(temp.into(), 1)),
                     );
                 }
                 if self.tracker.temp_high.above(temp, 39.0, 38.5) == Some(true) {
                     self.push_event(
                         EventKind::Vitals,
-                        format!("Hyperthermie ({} °C)", fmt_decimal(temp.into(), 1)),
+                        trf!("Hyperthermie ({} °C)", "Hyperthermia ({} °C)", fmt_decimal(temp.into(), 1)),
                     );
                 }
             }
@@ -655,7 +746,7 @@ impl TelemetryState {
                 .above(v.intoxication_level as f32, 2.5, 2.5)
                 == Some(true)
             {
-                self.push_event(EventKind::Vitals, "Surdose");
+                self.push_event(EventKind::Vitals, tr("Surdose"));
             }
         }
 
@@ -664,21 +755,33 @@ impl TelemetryState {
             if self.tracker.radiation.above(rad, 1.0, 0.5) == Some(true) {
                 self.push_event(
                     EventKind::Vitals,
-                    format!("Radiations élevées ({})", fmt_decimal(rad.into(), 2)),
+                    trf!("Radiations élevées ({})", "High radiation ({})", fmt_decimal(rad.into(), 2)),
                 );
             }
             let b = env.breathable_atmosphere;
             if let Some(prev) = self.tracker.breathable {
                 if prev != b {
                     let msg = if b {
-                        "Atmosphère respirable"
+                        tr("Atmosphère respirable")
                     } else {
-                        "Atmosphère non respirable"
+                        tr("Atmosphère non respirable")
                     };
                     self.push_event(EventKind::Vitals, msg);
                 }
             }
             self.tracker.breathable = Some(b);
+        }
+    }
+
+    fn record_contract(&mut self, title: &str, duration_s: f64, payout: Option<i64>, now: Instant) {
+        self.session.contracts.push(ContractRecord {
+            at: Some(chrono::Local::now()),
+            title: title.to_string(),
+            payout,
+            duration_s,
+        });
+        if payout.is_none() {
+            self.tracker.unpaid = Some((self.session.contracts.len() - 1, now));
         }
     }
 
@@ -691,7 +794,7 @@ impl TelemetryState {
                     self.tracker.in_vehicle = false;
                     self.tracker.vehicle_absent_since = None;
                     self.tracker.reset_vehicle();
-                    self.push_event(EventKind::Vehicle, format!("Sortie du véhicule : {name}"));
+                    self.push_tagged(EventKind::Vehicle, EventTag::VehicleExit, trf!("Sortie du véhicule : {name}", "Left the vehicle: {name}"));
                 }
             }
             return;
@@ -702,9 +805,22 @@ impl TelemetryState {
         if !self.tracker.in_vehicle || self.tracker.vehicle_name.as_deref() != Some(name.as_str()) {
             self.tracker.reset_vehicle();
             self.tracker.in_vehicle = true;
-            self.push_event(EventKind::Vehicle, format!("Véhicule : {name}"));
+            self.push_tagged(EventKind::Vehicle, EventTag::VehicleEnter, trf!("Véhicule : {name}", "Vehicle: {name}"));
             push_unique(&mut self.session.vehicles_used, &name);
-            self.tracker.vehicle_name = Some(name);
+            self.tracker.vehicle_name = Some(name.clone());
+        }
+        self.tracker.last_vehicle = Some((name.clone(), now));
+
+        // Take-off and landing
+        if let Some(landed) = v.flight.as_ref().and_then(|f| f.state.as_ref()).map(|s| s.is_landed) {
+            match self.tracker.landed.replace(landed) {
+                Some(true) if !landed => self.push_tagged(EventKind::Vehicle, EventTag::TakeOff, tr("Décollage")),
+                Some(false) if landed => {
+                    self.session.vehicle_mut(&name).landings += 1;
+                    self.push_tagged(EventKind::Vehicle, EventTag::Landing, tr("Atterrissage"));
+                }
+                _ => {}
+            }
         }
 
         // Master mode
@@ -713,7 +829,7 @@ impl TelemetryState {
                 if prev != mm.mode {
                     self.push_event(
                         EventKind::Vehicle,
-                        format!("Mode maître : {}", label_master_mode(mm.mode)),
+                        trf!("Mode maître : {}", "Master mode: {}", label_master_mode(mm.mode)),
                     );
                 }
             }
@@ -729,17 +845,18 @@ impl TelemetryState {
             let was = self.tracker.qt_state == Some(QuantumTravelState::Traveling as i32);
             if traveling && !was {
                 self.session.quantum_jumps += 1;
+                self.session.vehicle_mut(&name).quantum_jumps += 1;
                 let msg = match &self.tracker.qt_destination {
-                    Some(d) => format!("Saut quantique vers {d}"),
-                    None => "Saut quantique".to_string(),
+                    Some(d) => trf!("Saut quantique vers {d}", "Quantum jump to {d}"),
+                    None => tr("Saut quantique").to_string(),
                 };
-                self.push_event(EventKind::Vehicle, msg);
+                self.push_tagged(EventKind::Vehicle, EventTag::JumpStart, msg);
             } else if !traveling && was {
                 let msg = match self.tracker.qt_destination.take() {
-                    Some(d) => format!("Fin du saut quantique : {d}"),
-                    None => "Fin du saut quantique".to_string(),
+                    Some(d) => trf!("Fin du saut quantique : {d}", "Quantum jump ended: {d}"),
+                    None => tr("Fin du saut quantique").to_string(),
                 };
-                self.push_event(EventKind::Vehicle, msg);
+                self.push_tagged(EventKind::Vehicle, EventTag::JumpEnd, msg);
             }
             if qt.state == QuantumTravelState::Idle as i32 || qt.state == QuantumTravelState::Off as i32 {
                 self.tracker.qt_destination = None;
@@ -752,9 +869,9 @@ impl TelemetryState {
             if let Some(prev) = self.tracker.gear {
                 if prev != g {
                     if g == VehicleComponentDeploymentState::Deployed as i32 {
-                        self.push_event(EventKind::Vehicle, "Train d'atterrissage sorti");
+                        self.push_event(EventKind::Vehicle, tr("Train d'atterrissage sorti"));
                     } else if g == VehicleComponentDeploymentState::Retracted as i32 {
-                        self.push_event(EventKind::Vehicle, "Train d'atterrissage rentré");
+                        self.push_event(EventKind::Vehicle, tr("Train d'atterrissage rentré"));
                     }
                 }
             }
@@ -764,11 +881,11 @@ impl TelemetryState {
         // Shields
         if let Some(s) = &v.shields {
             match self.tracker.shields_low.below(s.level, 0.25, 0.35) {
-                Some(true) => self.push_event(
-                    EventKind::Vehicle,
-                    format!("Boucliers faibles ({})", pct(s.level)),
+                Some(true) => self.push_tagged(
+                    EventKind::Vehicle, EventTag::Damage,
+                    trf!("Boucliers faibles ({})", "Shields low ({})", pct(s.level)),
                 ),
-                Some(false) => self.push_event(EventKind::Vehicle, "Boucliers rétablis"),
+                Some(false) => self.push_event(EventKind::Vehicle, tr("Boucliers rétablis")),
                 None => {}
             }
         }
@@ -786,11 +903,11 @@ impl TelemetryState {
             if raw > cur {
                 self.tracker.hull_band = raw;
                 let msg = if raw == 2 {
-                    format!("Coque critique ({})", pct(h))
+                    trf!("Coque critique ({})", "Hull critical ({})", pct(h))
                 } else {
-                    format!("Coque endommagée ({})", pct(h))
+                    trf!("Coque endommagée ({})", "Hull damaged ({})", pct(h))
                 };
-                self.push_event(EventKind::Vehicle, msg);
+                self.push_tagged(EventKind::Vehicle, EventTag::Damage, msg);
             } else if raw < cur {
                 let threshold = if cur == 2 { 0.25 } else { 0.5 };
                 if h > threshold + 0.05 {
@@ -837,21 +954,31 @@ impl TelemetryState {
         }
 
         if let Some(v) = vehicle {
-            if v.quantum_travel.as_ref().map(|q| q.state)
-                == Some(QuantumTravelState::Traveling as i32)
-            {
+            let in_quantum =
+                v.quantum_travel.as_ref().map(|q| q.state) == Some(QuantumTravelState::Traveling as i32);
+            let dt_s = dt_time.as_secs_f64();
+            let ship = s.vehicle_mut(&vehicle_display_name(v));
+            ship.manufacturer.clone_from(&v.manufacturer);
+            ship.time_s += dt_s;
+            if in_quantum {
+                ship.quantum_s += dt_s;
+            }
+            let ins = v.flight.as_ref().and_then(|f| f.instruments.as_ref());
+            let speed = ins.map(|i| i.speed).filter(|x| x.is_finite() && *x >= 0.0);
+            let g = ins.and_then(|i| i.g_meter.as_ref()).map(|g| g.current.abs()).filter(|g| g.is_finite());
+            let moved = f64::from(speed.unwrap_or(0.0)) * dt.clamp(0.0, MAX_DT_DISTANCE);
+            ship.distance_m += moved;
+            if let Some(x) = speed.filter(|_| !in_quantum) {
+                ship.max_speed = ship.max_speed.max(x);
+            }
+            ship.max_g = ship.max_g.max(g.unwrap_or(0.0));
+
+            if in_quantum {
                 s.time_in_quantum += dt_time;
             }
-            if let Some(ins) = v.flight.as_ref().and_then(|f| f.instruments.as_ref()) {
-                let speed = ins.speed;
-                if speed.is_finite() && speed >= 0.0 {
-                    s.distance_flown_m += f64::from(speed) * dt.clamp(0.0, MAX_DT_DISTANCE);
-                    s.max_speed = s.max_speed.max(speed);
-                }
-                if let Some(g) = ins.g_meter.as_ref().map(|g| g.current).filter(|g| g.is_finite()) {
-                    s.max_g = s.max_g.max(g.abs());
-                }
-            }
+            s.distance_flown_m += moved;
+            s.max_speed = s.max_speed.max(speed.unwrap_or(0.0));
+            s.max_g = s.max_g.max(g.unwrap_or(0.0));
         }
     }
 

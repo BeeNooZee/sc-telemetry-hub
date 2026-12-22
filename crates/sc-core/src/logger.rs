@@ -54,4 +54,29 @@ impl SessionLogger {
         }
         Ok(())
     }
+
+    /// Entries logged between two moments, oldest first. Unreadable lines are skipped.
+    pub fn read(
+        &self,
+        from: chrono::DateTime<chrono::Local>,
+        to: chrono::DateTime<chrono::Local>,
+    ) -> anyhow::Result<Vec<EventLogEntry>> {
+        let mut out = Vec::new();
+        let mut day = from.date_naive();
+        while day <= to.date_naive() {
+            match std::fs::read_to_string(self.dir.join(format!("{}.jsonl", day.format("%Y-%m-%d")))) {
+                Ok(text) => out.extend(
+                    text.lines()
+                        .filter_map(|l| serde_json::from_str::<EventLogEntry>(l).ok())
+                        .filter(|e| e.at >= from && e.at <= to),
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            let Some(next) = day.succ_opt() else { break };
+            day = next;
+        }
+        out.sort_by_key(|e| e.at);
+        Ok(out)
+    }
 }

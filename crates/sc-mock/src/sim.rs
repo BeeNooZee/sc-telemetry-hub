@@ -1448,10 +1448,14 @@ impl Simulator {
         if !c.in_game || c.menu_open || c.dead {
             return ActionOutcome::new(S::Filtered, "the game is blocking actions right now");
         }
+        let personal = crate::actions::find(action).is_some_and(|d| d.category.starts_with("player"));
+        if personal {
+            return ActionOutcome::new(S::Ok, "accepted");
+        }
         if !(c.pilot || c.turret) {
             return ActionOutcome::new(S::MapInactive, "vehicle action map is not active (not seated)");
         }
-        let pilot_only = !matches!(action, "v_invoke_ping" | "v_toggle_light_amplification" | "v_launch_decoy" | "v_launch_noise");
+        let pilot_only = !matches!(action, "v_invoke_ping" | "v_light_amplification_toggle");
         if pilot_only && !c.pilot {
             return ActionOutcome::new(S::MapInactive, "action map not active in this seat");
         }
@@ -1462,15 +1466,26 @@ impl Simulator {
                 ov.lights = Some(!c.lights);
                 ok(if c.lights { "lights off" } else { "lights on" })
             }
-            "v_deploy_landing_system" => {
+            "v_lights_on" | "v_lights_off" => {
+                ov.lights = Some(action == "v_lights_on");
+                ok("lights set")
+            }
+            "v_toggle_landing_system" | "v_deploy_landing_system" | "v_retract_landing_system" => {
                 let down = matches!(c.gear, Some(Dep::Deployed | Dep::Deploying));
-                if down && c.landed {
+                let deploy = match action {
+                    "v_deploy_landing_system" => true,
+                    "v_retract_landing_system" => false,
+                    _ => !down,
+                };
+                if !deploy && c.landed {
                     return ActionOutcome::new(S::Failed, "cannot retract landing gear while landed");
                 }
-                ov.gear = Some(Anim { deploy: !down, start: lt });
-                ok(if down { "retracting landing gear" } else { "deploying landing gear" })
+                if deploy != down {
+                    ov.gear = Some(Anim { deploy, start: lt });
+                }
+                ok(if deploy { "deploying landing gear" } else { "retracting landing gear" })
             }
-            "v_toggle_vtol" => {
+            "v_vtol_toggle" => {
                 let down = matches!(c.vtol, Some(Dep::Deployed | Dep::Deploying));
                 ov.vtol = Some(Anim { deploy: !down, start: lt });
                 ok(if down { "retracting VTOL" } else { "deploying VTOL" })
@@ -1508,7 +1523,7 @@ impl Simulator {
                 }
                 ok(if target == VehicleMasterMode::Scm { "master mode SCM" } else { "master mode NAV" })
             }
-            "v_toggle_quantum_mode" => match c.qt_state {
+            "v_set_quantum_mode" => match c.qt_state {
                 QuantumTravelState::Off => {
                     ov.qdrive_on = Some(true);
                     ok("quantum drive on")
@@ -1536,7 +1551,7 @@ impl Simulator {
                 ov.weapons_power = Some(!c.weapons_power);
                 ok(if c.weapons_power { "weapons off" } else { "weapons on" })
             }
-            "v_power_toggle_engines" => {
+            "v_power_toggle_thrusters" => {
                 ov.engines_power = Some(!c.engines_power);
                 ok(if c.engines_power { "engines off" } else { "engines on" })
             }
@@ -1544,11 +1559,11 @@ impl Simulator {
                 ov.esp = Some(!c.esp);
                 ok("ESP toggled")
             }
-            "v_ifcs_toggle_gsafe" => {
+            "v_ifcs_toggle_gforce_safety" => {
                 ov.gsafe = Some(!c.gsafe);
                 ok("G-Safe toggled")
             }
-            "v_ifcs_toggle_cruise_control" => {
+            "v_ifcs_speed_limiter_toggle" => {
                 ov.cruise = Some(!c.cruise);
                 ok("cruise control toggled")
             }
@@ -1556,30 +1571,20 @@ impl Simulator {
                 self.g_peak = 1.0;
                 ok("g-meter peak reset")
             }
-            "v_weapon_cycle_preset" => {
-                ov.preset = Some((c.preset + 1) % c.preset_count.max(1));
-                ok("weapon preset cycled")
-            }
-            "v_toggle_gimbal_lock" => {
+            "v_weapon_gimbals_state_toggle" => {
                 ov.gimbals_locked = Some(!c.gimbals_locked);
                 ok("gimbal lock toggled")
             }
-            "v_toggle_light_amplification" => {
+            "v_light_amplification_toggle" => {
                 ov.light_amp = Some(!c.light_amp);
                 ok("light amplification toggled")
-            }
-            "v_launch_decoy" => {
-                ov.decoys_used += 1 + hold_ms.unwrap_or(0) / 500;
-                ok("decoy launched")
-            }
-            "v_launch_noise" => {
-                ov.noise_used += 1;
-                ok("noise launched")
             }
             "v_invoke_ping" => {
                 ov.ping_until = lt + 1.0 + hold_ms.unwrap_or(0) as f64 / 1000.0;
                 ok("radar ping")
             }
+            // Known to the game, without an effect on the simulated telemetry.
+            a if crate::actions::find(a).is_some() => ok("accepted"),
             _ => ActionOutcome::new(S::UnknownAction, format!("unknown action {action}")),
         }
     }

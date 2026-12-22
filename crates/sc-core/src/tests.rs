@@ -979,3 +979,339 @@ fn config_from_an_older_version_gets_the_new_defaults() {
     assert!(c.alerts_enabled && c.alert_sound && c.favorite_actions.is_empty());
     assert_eq!((c.passphrase.as_str(), c.alert_volume), ("x", 50));
 }
+
+// ---------------------------------------------------------------- languages
+
+#[test]
+fn both_languages() {
+    use crate::i18n::*;
+    assert_eq!(tr("Oui"), "Oui");
+    set_lang(Lang::En);
+    assert_eq!(tr("Oui"), "Yes");
+    assert_eq!(tr("texte sans traduction"), "texte sans traduction");
+    let n = 3;
+    assert_eq!(crate::trf!("{n} essais", "{n} tries"), "3 tries");
+    assert_eq!(fmt_decimal(1.5, 1), "1.5");
+    set_lang(Lang::Fr);
+    assert_eq!(crate::trf!("{} essais", "{} tries", n), "3 essais");
+    assert_eq!(fmt_decimal(1.5, 1), "1,5");
+}
+
+#[test]
+fn templates_and_conditions_are_translated() {
+    use crate::checklist::*;
+    use crate::i18n::*;
+    for (group, _) in CONDITION_GROUPS {
+        assert!(has_translation(group), "{group}");
+    }
+    for t in templates() {
+        assert!(has_translation(&t.name), "{}", t.name);
+        for s in &t.steps {
+            assert!(has_translation(s.label()), "{}", s.label());
+        }
+    }
+}
+
+// ---------------------------------------------------------------- settings
+
+#[test]
+fn new_settings_survive_a_round_trip_and_old_files_still_load() {
+    let dir = tmp_dir("cfg2");
+    let p = dir.join("config.toml");
+    let mut c = AppConfig { language: i18n::Lang::En, theme: ThemeId::Nebula, uec_goal: 5_000_000, ..Default::default() };
+    c.alert_rules.set(AlertKind::ShieldsLow, AlertRule { enabled: true, threshold: 60.0 });
+    c.alert_rules.set(AlertKind::Missile, AlertRule { enabled: false, threshold: 0.0 });
+    c.hub_pages[0].items.push(hub::HubItem::new(hub::HubModule::Checklist("Départ".into())));
+    c.save_to(&p).unwrap();
+    assert_eq!(AppConfig::load_from(&p), c);
+
+    std::fs::write(&p, "passphrase = \"abc\"\nalert_volume = 30\nfavorite_actions = [\"v_lights\"]\n").unwrap();
+    let old = AppConfig::load_from(&p);
+    assert_eq!(old.passphrase, "abc");
+    assert_eq!(old.alert_volume, 30);
+    assert_eq!(old.hub_pages, hub::default_pages());
+    assert!(old.alert_rules.is_default());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---------------------------------------------------------------- alert rules
+
+fn shields_at(seq: u64, level: f32) -> TelemetryStreamResponse {
+    let mut f = in_game(seq);
+    vehicle(&mut f, "Gladius").shields = Some(VehicleShields { level, ..Default::default() });
+    f
+}
+
+#[test]
+fn alert_thresholds_can_be_changed_and_alerts_turned_off() {
+    let mut s = TelemetryState::new(60);
+    let t = Instant::now();
+    let on = |s: &TelemetryState| s.alerts.active().iter().any(|a| a.kind == AlertKind::ShieldsLow);
+    s.ingest(shields_at(1, 1.0), t);
+    s.ingest(shields_at(2, 0.5), t + MS50);
+    assert!(!on(&s));
+    s.alerts.rules.set(AlertKind::ShieldsLow, AlertRule { enabled: true, threshold: 60.0 });
+    s.ingest(shields_at(3, 0.5), t + 2 * MS50);
+    assert!(on(&s));
+    s.alerts.rules.set(AlertKind::ShieldsLow, AlertRule { enabled: false, threshold: 60.0 });
+    s.ingest(shields_at(4, 0.1), t + 3 * MS50);
+    assert!(!on(&s));
+    // A threshold at the top can still clear.
+    s.alerts.rules.set(AlertKind::ShieldsLow, AlertRule { enabled: true, threshold: 95.0 });
+    s.ingest(shields_at(5, 0.9), t + 4 * MS50);
+    assert!(on(&s));
+    s.ingest(shields_at(6, 1.0), t + 5 * MS50);
+    assert!(!on(&s));
+}
+
+#[test]
+fn default_rules_are_not_stored_and_values_stay_in_range() {
+    let mut r = AlertRules::default();
+    r.set(AlertKind::Oxygen, AlertRule { enabled: true, threshold: 900.0 });
+    assert_eq!(r.get(AlertKind::Oxygen).threshold, 95.0);
+    r.set(AlertKind::Oxygen, AlertKind::Oxygen.default_rule());
+    assert!(r.is_default());
+    for k in AlertKind::ALL {
+        let d = k.default_rule();
+        if let Some(t) = k.threshold() {
+            assert!((t.min..=t.max).contains(&d.threshold), "{k:?}");
+        }
+        assert_eq!(r.get(k), d);
+    }
+}
+
+#[test]
+fn low_altitude_only_warns_in_flight_with_the_gear_up() {
+    let mut s = TelemetryState::new(60);
+    s.alerts.rules.set(AlertKind::LowAltitude, AlertRule { enabled: true, threshold: 100.0 });
+    let t = Instant::now();
+    let mut seq = 0;
+    let mut feed = |alt: f32, gear: VehicleComponentDeploymentState, landed: bool| {
+        seq += 1;
+        let mut f = in_game(seq);
+        let v = vehicle(&mut f, "Gladius");
+        instruments(v).radar_altitude = alt;
+        let st = VehicleFlightState { is_landed: landed, gear: Some(gear as i32), ..Default::default() };
+        v.flight.as_mut().unwrap().state = Some(st);
+        s.ingest(f, t + MS50 * seq as u32);
+        s.alerts.active().iter().any(|a| a.kind == AlertKind::LowAltitude)
+    };
+    use VehicleComponentDeploymentState::*;
+    assert!(!feed(500.0, Retracted, false));
+    assert!(feed(60.0, Retracted, false));
+    assert!(!feed(60.0, Deployed, false));
+    assert!(!feed(2.0, Deployed, true));
+}
+
+// ---------------------------------------------------------------- per-vehicle sheets
+
+#[test]
+fn stats_are_kept_per_vehicle() {
+    let mut s = TelemetryState::new(60);
+    let t = Instant::now();
+    let mut n = 0u64;
+    let mut feed = |s: &mut TelemetryState, name: &str, speed: f32, landed: bool, dead: bool| {
+        n += 1;
+        let mut f = in_game(n);
+        let v = vehicle(&mut f, name);
+        instruments(v).speed = speed;
+        v.flight.as_mut().unwrap().state = Some(VehicleFlightState { is_landed: landed, ..Default::default() });
+        if dead {
+            let e = GameEvent { r#type: game_event::GameEventType::ActorDead as i32 };
+            f.events = Some(EventsFrame { events: vec![e] });
+        }
+        s.ingest(f, t + Duration::from_millis(100 * n));
+    };
+    for _ in 0..11 {
+        feed(&mut s, "Gladius", 100.0, false, false);
+    }
+    feed(&mut s, "Gladius", 0.0, true, false);
+    for _ in 0..5 {
+        feed(&mut s, "Prospector", 50.0, false, false);
+    }
+    feed(&mut s, "Prospector", 50.0, false, true);
+    let g = &s.session.vehicles[0];
+    let p = &s.session.vehicles[1];
+    assert_eq!((g.name.as_str(), p.name.as_str()), ("Gladius", "Prospector"));
+    assert_eq!((g.landings, g.deaths, g.max_speed), (1, 0, 100.0));
+    assert_eq!((p.landings, p.deaths, p.max_speed), (0, 1, 50.0));
+    assert!((g.distance_m - 100.0).abs() < 1.0, "{}", g.distance_m);
+
+    // Added up over sessions, with one saved before the detail existed.
+    let now = s.session.summary(t);
+    let old = SessionSummary { vehicles_used: vec!["Gladius".into(), "Aurora".into()], ..Default::default() };
+    let all = vehicle_totals([&old, &now, &now]);
+    let get = |n: &str| all.iter().find(|v| v.stats.name == n).unwrap();
+    assert_eq!(get("Gladius").sessions, 3);
+    assert_eq!(get("Gladius").stats.landings, 2);
+    assert_eq!(get("Prospector").stats.deaths, 2);
+    assert_eq!(get("Aurora").sessions, 1);
+}
+
+// ---------------------------------------------------------------- earnings
+
+#[test]
+fn a_contract_gets_the_payout_that_follows_it_and_nothing_else() {
+    let mut s = TelemetryState::new(60);
+    let t = Instant::now();
+    let contract = |done: u32| ActorContract {
+        revision: done + 1,
+        details: Some(ContractDetails {
+            contract_id: "c9".into(),
+            title: "Livraison".into(),
+            objectives_completed: done,
+            objectives_total: 1,
+            ..Default::default()
+        }),
+    };
+    let steps: [(u64, i64, Option<ActorContract>); 6] = [
+        (0, 1_000, Some(contract(0))),
+        (300, 900, Some(contract(0))),
+        (600, 900, Some(contract(1))),
+        (603, 15_900, Some(contract(1))),
+        (605, 16_900, None),
+        (900, 20_000, None),
+    ];
+    for (i, (at, uec, c)) in steps.into_iter().enumerate() {
+        let mut f = in_game(i as u64 + 1);
+        let a = actor_state(&mut f);
+        a.uec_balance = uec;
+        a.tracked_contract = c;
+        s.ingest(f, t + Duration::from_secs(at));
+    }
+    assert_eq!(s.session.contracts.len(), 1);
+    let c = &s.session.contracts[0];
+    assert_eq!((c.title.as_str(), c.payout), ("Livraison", Some(15_000)));
+    assert_eq!(c.duration_s, 600.0);
+    assert_eq!(s.session.contracts_completed, 1);
+}
+
+#[test]
+fn goal_time_left() {
+    assert_eq!(goal_eta_s(1_000_000, 3_000_000, 1_000_000.0), Some(7200.0));
+    assert_eq!(goal_eta_s(5, 3, 0.0), Some(0.0));
+    assert_eq!(goal_eta_s(0, 3, 0.0), None);
+    assert_eq!(goal_eta_s(0, 3, -50.0), None);
+}
+
+// ---------------------------------------------------------------- flight log
+
+#[test]
+fn logged_events_are_read_back_for_a_session() {
+    let dir = tmp_dir("logbook");
+    let log = SessionLogger::with_dir(&dir);
+    let t0 = chrono::Local::now() - chrono::Duration::hours(30);
+    let at = |h: i64| t0 + chrono::Duration::hours(h);
+    let entry = |h: i64, tag| EventLogEntry { at: at(h), kind: EventKind::Vehicle, tag, message: format!("e{h}") };
+    log.append_all(&[entry(0, None), entry(2, Some(EventTag::JumpStart)), entry(26, Some(EventTag::Landing)), entry(29, None)]).unwrap();
+    // A line written by the first version, and a damaged one.
+    let old = format!("{{\"at\":\"{}\",\"kind\":\"Game\",\"message\":\"ancien\"}}\n{{oops\n", at(3).to_rfc3339());
+    let path = log.path_for(&entry(3, None));
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::write(&path, text + &old).unwrap();
+    let read = log.read(at(1), at(27)).unwrap();
+    assert_eq!(read.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(), ["e2", "ancien", "e26"]);
+    assert_eq!(read[2].tag, Some(EventTag::Landing));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---------------------------------------------------------------- checklists
+
+#[test]
+fn checklist_steps_follow_the_telemetry_in_order_once_started() {
+    use crate::checklist::*;
+    let frame = |power: bool, landed: bool| {
+        let mut f = in_game(1);
+        actor_state(&mut f);
+        let v = vehicle(&mut f, "Gladius");
+        v.power = Some(VehiclePowerState { powerplants: power, ..Default::default() });
+        instruments(v);
+        v.flight.as_mut().unwrap().state = Some(VehicleFlightState { is_landed: landed, ..Default::default() });
+        f
+    };
+    let steps = vec![Step::auto(Condition::PowerOn), Step::manual("Autorisation"), Step::auto(Condition::Airborne)];
+    let mut l = Checklist { name: "Test".into(), ordered: true, running: false, steps };
+    assert!(!l.update(&frame(true, false)), "not started");
+    l.start();
+    assert!(!l.update(&frame(false, true)));
+    assert!(l.update(&frame(true, false)));
+    // Airborne waits for the manual step.
+    assert_eq!((l.done(), l.next()), (1, Some(1)));
+    l.toggle(1);
+    assert!(l.update(&frame(true, false)));
+    assert!(l.complete() && !l.running);
+    // Unticked by hand: not ticked again until the condition has been false.
+    l.start();
+    l.update(&frame(true, true));
+    l.toggle(0);
+    l.update(&frame(true, true));
+    assert_eq!(l.done(), 0);
+    l.update(&frame(false, true));
+    l.update(&frame(true, true));
+    assert_eq!(l.done(), 1);
+}
+
+#[test]
+fn checklists_are_saved_and_a_damaged_file_is_reported() {
+    use crate::checklist::*;
+    let dir = tmp_dir("chk");
+    let p = dir.join("sub").join("checklists.json");
+    let mut c = Checklists::load_from(&p).unwrap();
+    assert_eq!(c.lists.len(), 3);
+    c.lists[0].start();
+    c.lists.push(Checklist { name: "À moi".into(), steps: vec![Step::manual("Café")], ..Default::default() });
+    c.save_to(&p).unwrap();
+    assert_eq!(Checklists::load_from(&p).unwrap(), c);
+    std::fs::write(&p, "{oops").unwrap();
+    assert!(Checklists::load_from(&p).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---------------------------------------------------------------- hub
+
+#[test]
+fn hub_modules_never_overlap_and_stay_on_the_grid() {
+    use crate::hub::*;
+    let mut items = default_pages().remove(0).items;
+    items.extend(INFO_MODULES.map(HubItem::new));
+    let sizes: Vec<_> = items.iter().map(|i| (i.w as usize, i.h as usize)).collect();
+    for cols in 1..=18 {
+        let (cells, rows) = pack(&sizes, cols);
+        let mut used = std::collections::HashSet::new();
+        for (&(c, r), &(w, h)) in cells.iter().zip(&sizes) {
+            for x in c..c + w.min(cols) {
+                for y in r..r + h {
+                    assert!(x < cols && y < rows, "{cols}");
+                    assert!(used.insert((x, y)), "overlap with {cols} columns");
+                }
+            }
+        }
+    }
+    let mut i = HubItem::new(HubModule::Speed);
+    for _ in 0..9 {
+        i.resize(-1, 1);
+    }
+    assert_eq!((i.w, i.h), (2, MAX_H));
+}
+
+#[test]
+fn ready_made_checklists_follow_the_language_and_personal_ones_do_not() {
+    use crate::checklist::*;
+    use crate::hub::*;
+    use crate::i18n::*;
+    let mut c = Checklists::starter();
+    let french = c.clone();
+    c.lists.push(Checklist { name: "À moi".into(), steps: vec![Step::manual("Café")], ..Default::default() });
+    let mut pages = vec![HubPage { name: "Hub".into(), items: vec![HubItem::new(HubModule::Checklist("Départ".into()))] }];
+    set_lang(Lang::En);
+    for (old, new) in c.retranslate() {
+        rename_checklist(&mut pages, &old, &new);
+    }
+    assert_eq!(c.lists[0].name, "Departure");
+    assert_eq!(pages[0].items[0].module, HubModule::Checklist("Departure".into()));
+    assert!(c.lists[0].steps.iter().any(|s| s.text == "Request take-off clearance"));
+    assert_eq!((c.lists[3].name.as_str(), c.lists[3].steps[0].text.as_str()), ("À moi", "Café"));
+    set_lang(Lang::Fr);
+    c.retranslate();
+    assert_eq!(c.lists[..3], french.lists[..]);
+}

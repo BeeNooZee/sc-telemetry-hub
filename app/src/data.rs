@@ -1,5 +1,6 @@
 //! Convenience accessors over the latest telemetry frame (all optional, never panic).
 
+use sc_core::i18n::tr;
 use sc_core::TelemetryState;
 use sc_proto::{
     ActorContract, ActorFrame, ActorLocation, ActorState, ContractDetails, ForceFeedbackFrame,
@@ -74,7 +75,7 @@ pub fn breadcrumb(loc: &ActorLocation) -> String {
         })
         .collect();
     if parts.is_empty() {
-        "Position inconnue".into()
+        tr("Position inconnue").into()
     } else {
         parts.join(" › ")
     }
