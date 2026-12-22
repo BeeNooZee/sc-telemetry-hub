@@ -1,20 +1,19 @@
 Tableau de bord compagnon **non officiel** pour Star Citizen (API Telemetry 5.0).
 
-## Nouveautés de la 0.3.1
+## Nouveautés de la 0.4.0
 
-- **Assistant de connexion** : au premier lancement, il vérifie le jeu, sa télémétrie et la phrase secrète, puis dit quoi corriger.
-  Il se rouvre depuis Paramètres > Aide, ou en cliquant sur l'état de la liaison quand elle ne marche pas.
-- **Signaler un problème** (Paramètres > Signaler) : prépare un fichier texte à relire, puis à transmettre soi-même. L'app n'envoie rien.
-  La phrase secrète, les codes, les noms et les adresses réseau en sont retirés.
-- L'app garde un petit journal technique sur l'ordinateur (1 Mo au plus, les deux derniers lancements).
-- Correction : un fichier de réglages abîmé n'est plus recopié dans les messages techniques.
+- **Comparateur de contrats** (Gains > Comparateur) : gain par heure, gain moyen et durée de chaque contrat ou donneur, jusqu'à trois côte à côte.
+  Le gain est la hausse du solde juste après la fin du contrat ; la durée, le temps pendant lequel il était suivi dans le mobiGlas.
+- **Une page par écran** : chaque tablette, téléphone ou PC du réseau local peut garder sa propre page de « Mon hub ».
+  Bouton « Page libre » / « Page fixe » sur l'écran, ou liste dans Paramètres > Écrans.
+- Correction : un contrat refait dans la même session n'était compté qu'une fois.
+- Correction : le temps passé sur un contrat était perdu quand on en suivait un autre entre-temps.
 
-Depuis la 0.3.0 : partage de « Mon hub » avec les appareils du même Wi-Fi (désactivé au départ, non chiffré, à utiliser chez soi), pages
-automatiques, alertes vocales, appui d'une seconde sur les touches dangereuses, statistiques.
+Depuis la 0.3.1 : assistant de connexion et rapport de problème à relire avant de le transmettre soi-même.
 
 Mise à jour : remplacer l'ancien dossier par le nouveau ; les réglages et l'historique sont conservés.
 
-*English: a connection assistant that says what to fix, and a problem report you read before sending it yourself.
+*English: a contract comparison (Gains > Comparateur) and one page per local network screen. Contracts done several times in a session are now all counted.
 English interface: Paramètres > Apparence > English, or the button at the top of the assistant.*
 
 ## Installer
