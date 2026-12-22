@@ -1,21 +1,21 @@
 Tableau de bord compagnon **non officiel** pour Star Citizen (API Telemetry 5.0).
 
-## Nouveautés de la 0.3.0
+## Nouveautés de la 0.3.1
 
-- **Écrans du réseau local** : « Mon hub » s'ouvre dans le navigateur d'un téléphone, d'une tablette ou d'un autre PC du même Wi-Fi, en scannant
-  un QR code (Paramètres > Écrans). Désactivé au départ. Les actions depuis ces écrans demandent un second interrupteur.
-  La liaison n'est pas chiffrée : à utiliser chez soi, pas sur un Wi-Fi public.
-- **Page automatique** : une page du hub peut s'ouvrir toute seule selon la situation (à pied, EVA, posé, en vol, saut quantique).
-- **Alertes vocales** : une voix de l'ordinateur dit le nom de l'alerte (Paramètres > Alertes).
-- **Touches dangereuses** : autodestruction, éjection, sortie d'urgence et largage du cargo demandent un appui d'une seconde.
-- **Statistiques** dans l'Historique : douze dernières semaines et vaisseaux comparés.
+- **Assistant de connexion** : au premier lancement, il vérifie le jeu, sa télémétrie et la phrase secrète, puis dit quoi corriger.
+  Il se rouvre depuis Paramètres > Aide, ou en cliquant sur l'état de la liaison quand elle ne marche pas.
+- **Signaler un problème** (Paramètres > Signaler) : prépare un fichier texte à relire, puis à transmettre soi-même. L'app n'envoie rien.
+  La phrase secrète, les codes, les noms et les adresses réseau en sont retirés.
+- L'app garde un petit journal technique sur l'ordinateur (1 Mo au plus, les deux derniers lancements).
+- Correction : un fichier de réglages abîmé n'est plus recopié dans les messages techniques.
+
+Depuis la 0.3.0 : partage de « Mon hub » avec les appareils du même Wi-Fi (désactivé au départ, non chiffré, à utiliser chez soi), pages
+automatiques, alertes vocales, appui d'une seconde sur les touches dangereuses, statistiques.
 
 Mise à jour : remplacer l'ancien dossier par le nouveau ; les réglages et l'historique sont conservés.
 
-Au premier partage, Windows demande une autorisation réseau : choisir « Réseaux privés » seulement.
-
-*English: share your hub with any browser on your Wi-Fi (off by default, not encrypted, home networks only), hub pages that follow the situation,
-spoken alerts, one-second press for dangerous actions, weekly statistics. English interface: Paramètres > Apparence > English.*
+*English: a connection assistant that says what to fix, and a problem report you read before sending it yourself.
+English interface: Paramètres > Apparence > English, or the button at the top of the assistant.*
 
 ## Installer
 

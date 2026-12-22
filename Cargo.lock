@@ -4113,7 +4113,7 @@ dependencies = [
 
 [[package]]
 name = "sc-client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "sc-proto",
  "thiserror 1.0.69",
@@ -4125,7 +4125,7 @@ dependencies = [
 
 [[package]]
 name = "sc-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4139,7 +4139,7 @@ dependencies = [
 
 [[package]]
 name = "sc-mock"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -4154,7 +4154,7 @@ dependencies = [
 
 [[package]]
 name = "sc-proto"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "prost",
  "protox",
@@ -4164,7 +4164,7 @@ dependencies = [
 
 [[package]]
 name = "sc-telemetry-hub"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
