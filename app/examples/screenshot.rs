@@ -4,7 +4,8 @@
 //! `page` = optional page index (1-based, 0 = all) to render only that page.
 //! Append `edge` to render the Corsair Xeneon Edge layout at 2560x720, `en` for English,
 //! `theme=amber` for another theme, `tab=2` for a settings tab, `logbook` for a flight log,
-//! `edit` for the edit mode of the hub and the checklists.
+//! `edit` for the edit mode of the hub and the checklists, `stats` for the statistics,
+//! `share` for the local network screen (tab=4).
 
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,13 @@ fn main() {
     app.config.uec_goal = 2_500_000;
     app.config.uec_goal_name = "Cutlass Black".into();
     app.show_for_display(value("tab=").and_then(|t| t.parse().ok()).unwrap_or(0), has("logbook"));
+    if has("stats") {
+        app.stats_for_display();
+    }
+    if has("share") {
+        app.config.remote_enabled = true;
+        app.config.remote_code = "ABCDEFGHJKLM".into();
+    }
     if has("edit") {
         app.edit_for_display();
     }

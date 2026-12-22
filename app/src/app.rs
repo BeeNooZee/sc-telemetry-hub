@@ -13,7 +13,7 @@ use sc_core::{AppConfig, DisplayMode, EventKind, TelemetryState};
 use crate::pages::{self, Page};
 use crate::pages::history::LogbookRequest;
 use crate::pages::logbook::Logbook;
-use crate::{alert_overlay, audio, data, fmt, theme, update, widgets, window_mode};
+use crate::{alert_overlay, audio, data, fmt, remote, theme, update, voice, widgets, window_mode};
 
 /// Max events drained per UI frame (keeps the UI responsive after a stall).
 const MAX_EVENTS_PER_FRAME: usize = 2_000;
@@ -38,6 +38,8 @@ const EDGE_BAR_HEIGHT: f32 = 64.0;
 const EDGE_TAB_WIDTH: f32 = 106.0;
 /// Changed settings are written once they have been stable for this long.
 const SAVE_AFTER: Duration = Duration::from_millis(800);
+/// Pace of the local network screens.
+const SCREEN_EVERY: Duration = Duration::from_millis(200);
 
 /// Starts the sc-mock gRPC server on a free local port, for the whole app lifetime.
 /// Returns its endpoint, or None if the port could not be bound.
@@ -104,6 +106,13 @@ pub struct App {
     checklists: pages::checklists::ChecklistsUi,
     earnings: pages::earnings::EarningsUi,
     updates: update::Updates,
+    voice: voice::Voice,
+    context: sc_core::hub::ContextTracker,
+    remote: remote::Remote,
+    /// Port the server was last started for; None when off.
+    remote_port: Option<u16>,
+    remote_urls: Vec<String>,
+    remote_sent: Instant,
     /// Settings as last written, and when they started to differ.
     saved: AppConfig,
     changed_at: Option<Instant>,
@@ -123,6 +132,7 @@ impl App {
         sc_core::i18n::set_lang(config.language);
         let demo_endpoint = if demo { start_demo_server(&rt) } else { None };
         let state = TelemetryState::new(config.history_seconds);
+        let wake = ctx.clone();
         let mut app = Self {
             rt,
             ctx,
@@ -151,6 +161,12 @@ impl App {
             ),
             earnings: Default::default(),
             updates: Default::default(),
+            voice: Default::default(),
+            context: Default::default(),
+            remote: remote::Remote::new(Arc::new(move || wake.request_repaint())),
+            remote_port: None,
+            remote_urls: Vec::new(),
+            remote_sent: Instant::now(),
             saved: config.clone(),
             changed_at: None,
             checklists_saved: Instant::now(),
@@ -319,10 +335,126 @@ impl App {
 
     fn sound_alerts(&mut self) {
         let raised = self.state.alerts.drain_raised();
-        if self.config.alerts_enabled && self.config.alert_sound {
-            if let Some(kind) = raised.into_iter().min() {
-                self.audio.play(kind, self.config.alert_volume);
+        if let Some(kind) = raised.into_iter().min().filter(|_| self.config.alerts_enabled) {
+            self.announce(kind);
+        }
+    }
+
+    fn announce(&mut self, kind: sc_core::AlertKind) {
+        if self.config.alert_sound {
+            self.audio.play(kind, self.config.alert_volume);
+        }
+        if self.config.alert_voice {
+            self.voice.say(&self.ctx, kind.title(), self.config.alert_sound);
+        }
+    }
+
+    /// Everything that must go on while the window is hidden: telemetry, alerts, screens.
+    fn tick(&mut self, ctx: &egui::Context, now: Instant) {
+        self.apply_settings(ctx);
+        self.drain_events();
+        self.voice.tick(now, self.config.alert_volume, self.config.language);
+        let seen = self.state.latest.as_ref().and_then(sc_core::hub::HubContext::of);
+        if let Some(c) = self.context.update(seen, now) {
+            self.hub.follow(c, &self.config.hub_pages);
+        }
+        self.serve_screens(ctx, now);
+    }
+
+    fn serve_screens(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.offline {
+            return;
+        }
+        let wanted = self.config.remote_enabled.then_some(self.config.remote_port);
+        if wanted.is_some() && !remote::valid_code(&self.config.remote_code) {
+            self.renew_code();
+        }
+        if wanted != self.remote_port {
+            self.remote_port = wanted;
+            match wanted {
+                Some(port) => {
+                    self.remote.start(self.rt.handle(), port, &self.config.remote_code);
+                    let port = self.remote.port().unwrap_or(port);
+                    self.remote_urls = remote::addresses().iter().map(|a| format!("http://{a}:{port}")).collect();
+                }
+                None => self.remote.stop(),
             }
+        }
+        if !self.remote.running() {
+            return;
+        }
+        self.remote.set_code(&self.config.remote_code);
+        let cfg = self.client_config();
+        for c in self.remote.commands() {
+            match c {
+                remote::Command::Toggle { list, step } => self.checklists.toggle(list, step),
+                remote::Command::Start { list } => self.checklists.start(list),
+                remote::Command::Action { id, held } => {
+                    if self.screen_may_send(&id, held) {
+                        pages::actions::send(ctx, &mut self.actions, &self.rt, &cfg, (id, None));
+                    }
+                }
+            }
+        }
+        if self.remote.clients() == 0 {
+            // The next screen must not start with an old view.
+            self.remote.publish(String::new());
+            return;
+        }
+        self.actions.autoload(ctx, &self.rt, &cfg);
+        if now.saturating_duration_since(self.remote_sent) >= SCREEN_EVERY {
+            self.remote_sent = now;
+            let goal = pages::earnings::GoalView::new(&self.config, &self.state, self.history.sessions());
+            let (text, color, _) = fmt::connection_status(&self.status);
+            let stale = self.status == ConnectionStatus::Connected && self.state.is_stale(now);
+            let view = remote::view::build(&remote::view::Input {
+                state: &self.state,
+                pages: &self.config.hub_pages,
+                lists: &self.checklists.store,
+                actions: &self.actions,
+                goal: &goal,
+                context: self.context.current(),
+                status: (text, if stale { theme::warn() } else { color }),
+                allow_actions: self.config.remote_actions,
+                show_alerts: self.config.alerts_enabled && !stale,
+            });
+            self.remote.publish(view.to_string());
+        }
+        ctx.request_repaint_after(SCREEN_EVERY);
+    }
+
+    /// A screen only reaches the keys the player placed on the hub, one at a time.
+    fn screen_may_send(&self, id: &str, held: bool) -> bool {
+        let key = sc_core::hub::HubModule::Action(id.to_string());
+        let k = self.actions.key_view(id);
+        self.config.remote_actions
+            && self.config.hub_pages.iter().flat_map(|p| &p.items).any(|i| i.module == key)
+            && k.known
+            && !k.busy
+            && (held || !k.danger)
+    }
+
+    fn renew_code(&mut self) {
+        match remote::new_code() {
+            Ok(c) => self.config.remote_code = c,
+            Err(e) => {
+                tracing::warn!("pairing code: {e:#}");
+                self.config.remote_enabled = false;
+            }
+        }
+    }
+
+    fn remote_info(&self) -> pages::settings::RemoteInfo {
+        if self.offline && self.config.remote_enabled {
+            // Screenshots: nothing is started.
+            let urls = vec!["http://192.168.1.20:2950".to_string()];
+            return pages::settings::RemoteInfo { running: true, urls, clients: 1, error: None };
+        }
+        pages::settings::RemoteInfo {
+            running: self.remote.running(),
+            urls: self.remote_urls.clone(),
+            clients: self.remote.clients(),
+            error: self.remote.error.clone(),
         }
     }
 
@@ -441,8 +573,14 @@ impl App {
 
     /// Turns on the edit mode of the hub and the checklists (screenshots).
     pub fn edit_for_display(&mut self) {
+        self.config.hub_pages[0].when = Some(sc_core::hub::HubContext::Flight);
         self.hub.edit_for_display();
         self.checklists.edit_for_display();
+    }
+
+    /// Statistics tab of the history (screenshots).
+    pub fn stats_for_display(&mut self) {
+        self.history.show_stats = true;
     }
 
     pub fn checklists_for_display(&mut self) -> &mut pages::checklists::ChecklistsUi {
@@ -789,9 +927,8 @@ impl App {
     /// Draws the whole UI into `ui` (used by eframe and by the offline renderer).
     pub fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        self.apply_settings(&ctx);
+        self.tick(&ctx, Instant::now());
         self.updates.poll();
-        self.drain_events();
         self.apply_window_level(&ctx);
         theme::paint_background(&ctx);
         let now = Instant::now();
@@ -897,12 +1034,14 @@ impl App {
                                     }
                                     Page::Performance => pages::performance::show(ui, &self.state),
                                     Page::Settings => {
+                                        let remote = self.remote_info();
                                         request = pages::settings::show(
                                             ui,
                                             &mut self.config,
                                             &mut self.state,
                                             &self.status,
                                             &self.updates.state,
+                                            &remote,
                                             &mut self.settings,
                                         )
                                     }
@@ -926,9 +1065,12 @@ impl App {
         if std::mem::take(&mut self.settings.check_update) {
             self.updates.check(&ctx);
         }
+        if std::mem::take(&mut self.settings.new_code) {
+            self.renew_code();
+        }
         self.auto_save(now, false);
         if std::mem::take(&mut self.settings.test_sound) {
-            self.audio.play(sc_core::AlertKind::HullCritical, self.config.alert_volume);
+            self.announce(sc_core::AlertKind::HullCritical);
         }
         let live = self.offline || (self.status == ConnectionStatus::Connected && !self.state.is_stale(now));
         if self.config.alerts_enabled && live {
@@ -997,6 +1139,10 @@ fn paint_emblem(ui: &Ui, r: Rect) {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick(ctx, Instant::now());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
     }
@@ -1019,6 +1165,21 @@ impl Drop for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_only_reaches_the_allowed_keys_of_the_hub() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut app = App::with_context(egui::Context::default(), rt, false, false);
+        app.actions.set_actions(sc_mock::actions::triggerable_actions());
+        assert!(!app.screen_may_send("v_lights", false), "actions are off by default");
+        app.config.remote_actions = true;
+        assert!(app.screen_may_send("v_lights", false));
+        assert!(!app.screen_may_send("v_eject", true), "not on the hub");
+        let eject = sc_core::hub::HubModule::Action("v_eject".into());
+        app.config.hub_pages[0].items.push(sc_core::hub::HubItem::new(eject));
+        assert!(!app.screen_may_send("v_eject", false), "must be held");
+        assert!(app.screen_may_send("v_eject", true));
+    }
 
     #[test]
     fn f9_switches_mode_and_keeps_the_matching_page() {

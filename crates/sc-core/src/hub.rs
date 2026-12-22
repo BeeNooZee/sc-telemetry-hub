@@ -1,7 +1,11 @@
 //! Customizable hub: pages of modules (information or action keys) placed on a grid.
 
+use std::time::{Duration, Instant};
+
+use sc_proto::TelemetryStreamResponse;
 use serde::{Deserialize, Serialize};
 
+use crate::checklist::Condition;
 use crate::i18n::tr;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +123,9 @@ impl HubItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HubPage {
     pub name: String,
+    /// Shown on its own when the player gets into this situation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<HubContext>,
     #[serde(default)]
     pub items: Vec<HubItem>,
 }
@@ -129,6 +136,7 @@ pub fn default_pages() -> Vec<HubPage> {
     let key = |id: &str| HubItem::new(Action(id.to_string()));
     vec![HubPage {
         name: "Hub".into(),
+        when: None,
         items: vec![
             HubItem::new(Speed),
             HubItem::new(Defense),
@@ -151,6 +159,92 @@ pub fn default_pages() -> Vec<HubPage> {
             HubItem::new(Performance),
         ],
     }]
+}
+
+/// Situation of the player, for the pages that open on their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubContext {
+    OnFoot,
+    Eva,
+    Landed,
+    Flight,
+    Quantum,
+}
+
+impl HubContext {
+    pub const ALL: [Self; 5] = [Self::OnFoot, Self::Eva, Self::Landed, Self::Flight, Self::Quantum];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OnFoot => tr("À pied"),
+            Self::Eva => tr("En EVA"),
+            Self::Landed => tr("Vaisseau posé"),
+            Self::Flight => tr("En vol"),
+            Self::Quantum => tr("Saut quantique"),
+        }
+    }
+
+    /// None when the frame does not tell.
+    pub fn of(f: &TelemetryStreamResponse) -> Option<Self> {
+        let is = |c: Condition| c.check(f) == Some(true);
+        if is(Condition::QuantumTraveling) {
+            return Some(Self::Quantum);
+        }
+        match Condition::InVehicle.check(f)? {
+            true if is(Condition::Landed) => Some(Self::Landed),
+            true => Some(Self::Flight),
+            false if is(Condition::InEva) => Some(Self::Eva),
+            false => Some(Self::OnFoot),
+        }
+    }
+
+    /// Page to open: the one made for this situation, else for the closest one.
+    pub fn page(self, pages: &[HubPage]) -> Option<usize> {
+        let close = match self {
+            Self::Quantum | Self::Landed => Self::Flight,
+            Self::Eva => Self::OnFoot,
+            other => other,
+        };
+        [self, close].iter().find_map(|c| pages.iter().position(|p| p.when == Some(*c)))
+    }
+}
+
+/// Reports a change of situation once it has lasted a little, so pages do not flicker.
+#[derive(Debug, Default)]
+pub struct ContextTracker {
+    current: Option<HubContext>,
+    next: Option<(HubContext, Instant)>,
+}
+
+impl ContextTracker {
+    const STABLE: Duration = Duration::from_millis(1200);
+
+    pub fn current(&self) -> Option<HubContext> {
+        self.current
+    }
+
+    pub fn update(&mut self, seen: Option<HubContext>, now: Instant) -> Option<HubContext> {
+        let seen = seen?;
+        if self.current == Some(seen) {
+            self.next = None;
+            return None;
+        }
+        match self.next {
+            Some((c, since)) if c == seen => {
+                if now.saturating_duration_since(since) < Self::STABLE {
+                    return None;
+                }
+                self.current = Some(seen);
+                self.next = None;
+                Some(seen)
+            }
+            _ => {
+                self.next = Some((seen, now));
+                None
+            }
+        }
+    }
 }
 
 /// Makes the pages follow a checklist that changed its name.

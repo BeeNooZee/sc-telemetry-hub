@@ -138,18 +138,18 @@ impl ActionsUi {
     }
 
     /// Fetches the actions once, without waiting for a tap (listing sends nothing to the game).
-    pub(crate) fn autoload(&mut self, ui: &Ui, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
+    pub(crate) fn autoload(&mut self, ctx: &egui::Context, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
         self.poll();
         self.edit_favorites = false;
         if self.actions.is_empty() && !self.deck_autoloaded {
             self.deck_autoloaded = true;
-            load(ui, self, rt, cfg);
+            load(ctx, self, rt, cfg);
         }
     }
 
-    pub(crate) fn reload(&mut self, ui: &Ui, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
+    pub(crate) fn reload(&mut self, ctx: &egui::Context, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
         if !self.loading {
-            load(ui, self, rt, cfg);
+            load(ctx, self, rt, cfg);
         }
     }
 
@@ -161,6 +161,76 @@ impl ActionsUi {
 
     pub(crate) fn loading(&self) -> bool {
         self.loading
+    }
+}
+
+/// Actions that cannot be undone: the key must be kept pressed.
+const DANGEROUS: [&str; 4] = ["v_self_destruct", "v_eject", "v_emergency_exit", "v_jettison_volatile_cargo"];
+const HOLD_TO_FIRE_S: f64 = 1.0;
+
+pub(crate) fn is_dangerous(id: &str) -> bool {
+    DANGEROUS.contains(&id)
+}
+
+/// How far a dangerous key has been held (0-1), and true once, when it fires.
+fn hold_to_fire(ui: &Ui, resp: &Response) -> (f32, bool) {
+    let key = resp.id.with("held_since");
+    // egui stops calling a long press a click: once started here, the press is followed directly.
+    let (now, inside) = ui.input(|i| {
+        let within = |p: Option<Pos2>| p.is_some_and(|p| resp.rect.contains(p));
+        (i.time, i.pointer.primary_down() && within(i.pointer.press_origin()) && within(i.pointer.interact_pos()))
+    });
+    let started = ui.data(|d| d.get_temp::<f64>(key).is_some());
+    if !inside || !(started || resp.is_pointer_button_down_on()) {
+        ui.data_mut(|d| d.remove_temp::<f64>(key));
+        return (0.0, false);
+    }
+    let since = ui.data_mut(|d| *d.get_temp_mut_or(key, now));
+    // Already fired: wait for the release.
+    if since.is_infinite() {
+        return (1.0, false);
+    }
+    ui.ctx().request_repaint();
+    let ratio = ((now - since) / HOLD_TO_FIRE_S) as f32;
+    if ratio >= 1.0 {
+        ui.data_mut(|d| d.insert_temp(key, f64::INFINITY));
+    }
+    (ratio.min(1.0), ratio >= 1.0)
+}
+
+/// Fills a dangerous key while it is held.
+fn paint_hold(ui: &Ui, rect: Rect, ratio: f32) {
+    if ratio > 0.0 {
+        let fill = Rect::from_min_size(rect.min, Vec2::new(rect.width() * ratio, rect.height()));
+        ui.painter().rect_filled(fill, 0.0, alpha(theme::bad(), 0.4));
+    }
+}
+
+/// What a key looks like outside of the app window.
+pub(crate) struct KeyView {
+    pub label: String,
+    pub color: Color32,
+    pub known: bool,
+    pub busy: bool,
+    pub danger: bool,
+    pub state: (&'static str, Color32),
+}
+
+impl ActionsUi {
+    pub(crate) fn key_view(&self, id: &str) -> KeyView {
+        let known = self.actions.iter().find(|a| a.action_name == id);
+        let category = known.map(|a| a.category.as_str()).unwrap_or_default();
+        let danger = is_dangerous(id);
+        let busy = self.pending.contains(id);
+        let flash = self.flash.get(id).filter(|(at, _, _)| at.elapsed().as_secs_f32() < STATUS_SECS);
+        let state = match flash {
+            _ if busy => (tr("ENVOI…"), theme::warn()),
+            Some((_, text, c)) => (*text, *c),
+            None if danger => (tr("Maintenir 1 s"), theme::bad()),
+            None => ("", theme::muted()),
+        };
+        let color = if danger { theme::bad() } else { cat_color(cat_rank(category)) };
+        KeyView { label: key_meta(id, category).1, color, known: known.is_some(), busy, danger, state }
     }
 }
 
@@ -200,16 +270,16 @@ pub(crate) fn hub_key(ui: &Ui, rect: Rect, id: &str, live: bool, st: &mut Action
 }
 
 /// Sends an action chosen by a tap on a hub key.
-pub(crate) fn send(ui: &Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig, (name, hold): (String, Option<u32>)) {
-    trigger(ui, st, rt, cfg, &name, hold);
+pub(crate) fn send(ctx: &egui::Context, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig, (name, hold): (String, Option<u32>)) {
+    trigger(ctx, st, rt, cfg, &name, hold);
 }
 
-fn load(ui: &Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
+fn load(ctx: &egui::Context, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig) {
     st.loading = true;
     st.error = None;
     let tx = st.tx.clone();
     let cfg = cfg.clone();
-    let ctx = ui.ctx().clone();
+    let ctx = ctx.clone();
     rt.spawn(async move {
         let r = sc_client::list_actions(&cfg).await.map_err(|e| e.to_string());
         let _ = tx.send(Msg::Listed(r));
@@ -217,12 +287,12 @@ fn load(ui: &Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientC
     });
 }
 
-fn trigger(ui: &Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig, name: &str, hold: Option<u32>) {
+fn trigger(ctx: &egui::Context, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: &ClientConfig, name: &str, hold: Option<u32>) {
     st.pending.insert(name.to_string());
     st.results.remove(name);
     let tx = st.tx.clone();
     let cfg = cfg.clone();
-    let ctx = ui.ctx().clone();
+    let ctx = ctx.clone();
     let name = name.to_string();
     rt.spawn(async move {
         let result = sc_client::trigger_action(&cfg, &name, hold)
@@ -263,7 +333,7 @@ pub fn show(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: 
         });
     });
     if do_load {
-        load(ui, st, rt, cfg);
+        load(ui.ctx(), st, rt, cfg);
     }
     ui.add_space(12.0);
 
@@ -297,7 +367,7 @@ pub fn show(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cfg: 
             });
         });
         if retry && !st.loading {
-            load(ui, st, rt, cfg);
+            load(ui.ctx(), st, rt, cfg);
         }
         ui.add_space(12.0);
     }
@@ -387,7 +457,7 @@ fn action_list(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, cf
                 }
             });
             if let Some((name, hold)) = fire {
-                trigger(ui, st, rt, cfg, &name, hold);
+                trigger(ui.ctx(), st, rt, cfg, &name, hold);
             }
         } else {
             ui.add_space(8.0);
@@ -556,6 +626,13 @@ fn action_tile(ui: &mut Ui, a: &TriggerableAction, st: &mut ActionsUi) -> Option
                     ui.label(
                         RichText::new(tr("ENVOI…")).font(theme::font_bold(13.0)).color(theme::warn()).extra_letter_spacing(1.0),
                     );
+                } else if is_dangerous(&a.action_name) {
+                    let resp = widgets::hud_button(ui, tr("Maintenir 1 s"), theme::bad());
+                    let (ratio, done) = hold_to_fire(ui, &resp);
+                    paint_hold(ui, resp.rect, ratio);
+                    if done {
+                        fire = Some((a.action_name.clone(), None));
+                    }
                 } else if widgets::hud_button(ui, tr("Déclencher"), theme::primary()).clicked() {
                     let hold = if a.holdable {
                         st.hold_ms.get(&a.action_name).copied().filter(|v| *v > 0)
@@ -1456,7 +1533,7 @@ pub fn show_deck(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, 
     st.poll();
     if !st.deck_autoloaded && st.actions.is_empty() && !st.loading && st.error.is_none() {
         st.deck_autoloaded = true;
-        load(ui, st, rt, cfg);
+        load(ui.ctx(), st, rt, cfg);
     }
 
     let mut do_load = deck_top_bar(ui, st);
@@ -1468,10 +1545,10 @@ pub fn show_deck(ui: &mut Ui, st: &mut ActionsUi, rt: &tokio::runtime::Runtime, 
     if st.actions.is_empty() {
         do_load |= deck_empty(ui, st);
     } else if let Some((name, hold)) = deck_grid(ui, st) {
-        trigger(ui, st, rt, cfg, &name, hold);
+        trigger(ui.ctx(), st, rt, cfg, &name, hold);
     }
     if do_load && !st.loading {
-        load(ui, st, rt, cfg);
+        load(ui.ctx(), st, rt, cfg);
     }
 }
 
@@ -1644,6 +1721,7 @@ fn deck_group_header(ui: &Ui, rect: Rect, cat: &str, n: usize, color: Color32) {
 /// One touch key. Returns `Some((name, hold))` when tapped.
 fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut ActionsUi) -> Option<(String, Option<u32>)> {
     let name = a.action_name.as_str();
+    let color = if is_dangerous(name) { theme::bad() } else { color };
     let id = egui::Id::unique(("deck_key", name));
     let resp = ui.interact(rect, id, Sense::click());
     let chip = a.holdable.then(|| {
@@ -1667,6 +1745,7 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
     let hovered = resp.hovered() || chip_resp.as_ref().is_some_and(|r| r.hovered());
 
     // ---- interaction
+    let mut held = 0.0;
     let mut fire = None;
     let in_chip = |pos: Option<Pos2>| chip.zip(pos).is_some_and(|(r, p)| r.contains(p));
     let mut cycle = chip_resp.as_ref().is_some_and(|r| r.clicked());
@@ -1675,6 +1754,12 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
             st.toggle_favorite(name);
         }
         cycle = false;
+    } else if is_dangerous(name) {
+        let (ratio, done) = hold_to_fire(ui, &resp);
+        held = ratio;
+        if done && !busy {
+            fire = Some((name.to_string(), None));
+        }
     } else if resp.clicked() {
         if in_chip(resp.interact_pointer_pos()) {
             cycle = true;
@@ -1843,6 +1928,13 @@ fn deck_key(ui: &Ui, rect: Rect, a: &TriggerableAction, color: Color32, st: &mut
             let sel = HOLD_STEPS[k + 1] <= v && v > 0;
             let r = Rect::from_min_size(Pos2::new(cr.left() + 10.0 + k as f32 * (sw + 3.0), cr.bottom() - 7.0), Vec2::new(sw, 3.0));
             p.rect_filled(r, 0.0, alpha(theme::violet(), if sel { 1.0 } else { 0.25 }));
+        }
+    }
+    if is_dangerous(name) {
+        paint_hold(ui, rect, held);
+        if held == 0.0 && !busy && flash.is_none() {
+            let at = Pos2::new(rect.right() - 10.0, rect.top() + 14.0);
+            ui.painter().text(at, Align2::RIGHT_CENTER, tr("Maintenir 1 s"), theme::font_bold(12.0), theme::bad());
         }
     }
     fire

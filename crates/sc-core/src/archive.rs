@@ -93,6 +93,31 @@ pub fn vehicle_totals<'a>(sessions: impl IntoIterator<Item = &'a SessionSummary>
     out
 }
 
+/// Totals of one calendar week (Monday to Sunday).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeekTotals {
+    pub monday: chrono::NaiveDate,
+    pub totals: HistoryTotals,
+}
+
+/// The `n` weeks ending with the one of `today`, oldest first; weeks without play are kept
+/// so that the gaps show.
+pub fn weekly(sessions: &[SessionSummary], today: chrono::NaiveDate, n: usize) -> Vec<WeekTotals> {
+    let monday = |d: chrono::NaiveDate| d.week(chrono::Weekday::Mon).first_day();
+    (0..n as i64)
+        .rev()
+        .map(|back| {
+            let monday_of = monday(today) - chrono::Duration::weeks(back);
+            let mine: Vec<_> = sessions
+                .iter()
+                .filter(|s| s.started_at.is_some_and(|d| monday(d.date_naive()) == monday_of))
+                .cloned()
+                .collect();
+            WeekTotals { monday: monday_of, totals: HistoryTotals::of(&mine) }
+        })
+        .collect()
+}
+
 /// Seconds of play left to reach `goal` at `per_hour`; None when it is not getting closer.
 pub fn goal_eta_s(balance: i64, goal: i64, per_hour: f64) -> Option<f64> {
     let left = (goal - balance) as f64;

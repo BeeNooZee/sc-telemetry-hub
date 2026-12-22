@@ -22,7 +22,7 @@ mod state;
 mod tests;
 
 pub use alerts::{Alert, AlertKind, AlertMonitor, AlertRule, AlertRules, AlertSeverity, ThresholdSpec};
-pub use archive::{goal_eta_s, vehicle_totals, HistoryTotals, SessionArchive, VehicleTotals};
+pub use archive::{goal_eta_s, vehicle_totals, weekly, HistoryTotals, SessionArchive, VehicleTotals, WeekTotals};
 pub use logger::SessionLogger;
 pub use state::{ContractRecord, SessionSummary, VehicleStats};
 
@@ -49,6 +49,8 @@ pub struct AppConfig {
     pub alert_sound: bool,
     /// Alert volume, 0-100
     pub alert_volume: u32,
+    /// Say the name of each new alert out loud
+    pub alert_voice: bool,
     pub language: i18n::Lang,
     pub theme: ThemeId,
     /// Main and highlight colors of the custom theme (RGB)
@@ -69,6 +71,13 @@ pub struct AppConfig {
     pub alert_rules: AlertRules,
     /// Pages of the customizable hub
     pub hub_pages: Vec<hub::HubPage>,
+    /// Local network screen: off until the player turns it on
+    pub remote_enabled: bool,
+    /// Let the paired screens send the actions placed on the hub
+    pub remote_actions: bool,
+    pub remote_port: u16,
+    /// Secret that pairs a screen (created at first use)
+    pub remote_code: String,
 }
 
 /// Color theme. The layout and the shapes are the same for all of them.
@@ -111,6 +120,7 @@ impl Default for AppConfig {
             alerts_enabled: true,
             alert_sound: true,
             alert_volume: 50,
+            alert_voice: false,
             language: i18n::Lang::Fr,
             theme: ThemeId::Holo,
             custom_primary: [62, 230, 255],
@@ -123,6 +133,10 @@ impl Default for AppConfig {
             check_updates: true,
             alert_rules: AlertRules::default(),
             hub_pages: hub::default_pages(),
+            remote_enabled: false,
+            remote_actions: false,
+            remote_port: 2950,
+            remote_code: String::new(),
         }
     }
 }

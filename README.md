@@ -48,7 +48,7 @@ Onglets tactiles en haut, page **HUD** qui tient sur un seul écran, **Deck** de
 | **Checklists** | Modèles liés au jeu ou listes écrites à la main ; les étapes AUTO se cochent grâce à la télémétrie |
 | Session | aUEC gagnés et aUEC/h, morts, sauts quantiques, distance parcourue, temps à pied/en vol/en EVA, lieux visités, export JSON |
 | **Gains** | Objectif aUEC avec temps restant estimé, solde dans le temps, gain par contrat, contrats les plus rentables |
-| Historique | Sessions passées conservées d'un lancement à l'autre : totaux, records, détail, et **carnet de vol** (chronologie) de chaque session |
+| Historique | Sessions passées conservées d'un lancement à l'autre : totaux, records, détail, et **carnet de vol** (chronologie) de chaque session. **Statistiques** : douze dernières semaines (gain, temps de jeu, contrats, morts) et vaisseaux comparés |
 | **Hangar** | Une fiche par vaisseau : temps aux commandes, distance, vitesse et G max, sauts, atterrissages, morts |
 | Journal | Événements dérivés (arrivées, juridictions, zone d'armistice, QT, dégâts, gains, CrimeStat, alertes vitales…) avec filtres |
 | Actions | Liste et déclenchement des actions autorisées par le jeu (train d'atterrissage, lumières, ping…), favoris épinglés en tête |
@@ -59,6 +59,20 @@ Onglets tactiles en haut, page **HUD** qui tient sur un seul écran, **Deck** de
 
 Bouton **Modifier** : toucher un module pour le régler (largeur, hauteur, ordre), le glisser pour le déplacer, en ajouter depuis la liste
 « Informations / Checklists / Actions ». Jusqu'à 8 pages. Rien n'est envoyé au jeu pendant la modification ; ensuite, un appui = une action.
+
+- **Page automatique** : le bouton « Auto » du mode Modifier associe une page à une situation (à pied, EVA, posé, en vol, saut quantique).
+  Le hub l'ouvre quand la situation change. Seul l'affichage change, aucune action n'est envoyée.
+- **Actions dangereuses** (autodestruction, éjection, sortie d'urgence, largage du cargo) : il faut maintenir la touche une seconde.
+
+### Écrans du réseau local
+
+Paramètres > **Écrans** partage « Mon hub » avec tout appareil du même réseau qui a un navigateur : téléphone, tablette, autre PC. Rien à installer,
+il suffit de scanner le QR code (ou d'ouvrir l'adresse et d'entrer le code).
+
+- Désactivé au départ. Les actions depuis ces écrans demandent un second interrupteur et se limitent aux touches placées sur le hub.
+- Seules les adresses d'un réseau privé sont acceptées, et chaque écran doit connaître le code. « Changer le code » déconnecte tout le monde.
+- La liaison n'est **pas chiffrée** : à utiliser chez soi, pas sur un Wi-Fi public. Sous Windows, autoriser l'app sur les réseaux privés seulement.
+- Port 2950 (`remote_port` dans la configuration).
 
 ### Checklists
 
@@ -75,7 +89,8 @@ Paramètres > Alertes. Réglages d'origine :
 - **attention** : boucliers < 25 %, hydrogène ou carburant quantique < 15 %, température corporelle, radiations, hausse du CrimeStat ; elles se masquent après 8 s ;
 - **désactivées au départ** : altitude basse train rentré, accélération forte, faim, soif, contrat bientôt expiré.
 
-Toucher une alerte la masque jusqu'à la prochaine fois.
+Toucher une alerte la masque jusqu'à la prochaine fois. **Alertes vocales** (désactivées au départ) : une voix de l'ordinateur dit le nom de l'alerte,
+sous Windows et macOS.
 
 ### Historique et favoris
 
@@ -110,7 +125,8 @@ Il faut une version du jeu ≥ 5.0.205. Dans `Game.log`, cherche `Local services
 - L'app lit uniquement la télémétrie que le jeu expose sur ta machine. Aucune donnée de jeu ou personnelle n'est envoyée sur Internet.
 - Seul accès à Internet : au démarrage, l'app demande à GitHub le numéro de la dernière version (GitHub voit donc ton adresse IP, comme pour
   toute visite). Désactivable dans Paramètres > Général. Rien n'est téléchargé ni installé automatiquement.
-- Elle stocke en local, sans chiffrement : la configuration (dont la passphrase), le journal, l'historique des sessions et les checklists.
+- Si « Écrans du réseau local » est activé, le contenu de Mon hub est envoyé aux appareils associés de ton réseau privé, et nulle part ailleurs.
+- Elle stocke en local, sans chiffrement : la configuration (dont la passphrase et le code des écrans), le journal, l'historique des sessions et les checklists.
   Le journal se désactive dans Paramètres ; pour tout effacer, supprime le dossier `sc-telemetry-hub` des données d'application.
 - Une action n'est envoyée au jeu que lorsque tu appuies dessus. Aucune automatisation.
 - Question ou problème : [Issues](https://github.com/BeeNooZee/sc-telemetry-hub/issues).
@@ -122,6 +138,7 @@ cargo run --release -p sc-telemetry-hub           # connexion au jeu
 cargo run --release -p sc-telemetry-hub -- --demo # jeu simulé intégré (pas besoin de Star Citizen)
 cargo run --release -p sc-telemetry-hub -- --edge # disposition Corsair Xeneon Edge (combinable avec --demo)
 cargo run --release -p sc-mock                    # faux serveur seul sur 127.0.0.1:2942 (passphrase: dev-passphrase)
+cargo run -p sc-telemetry-hub --example screens       # démo sans fenêtre, partagée sur le réseau local (port 2950)
 cargo test --workspace
 
 # Captures de toutes les pages hors écran (simulateur, 175 s de session)

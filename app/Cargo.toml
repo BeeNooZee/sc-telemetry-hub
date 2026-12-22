@@ -23,11 +23,22 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 chrono.workspace = true
 directories.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 # Update check: one HTTPS request.
 ureq = "3"
 # Alert sounds: output only, no decoders.
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
+# Local network screen: small web server, off by default.
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json"] }
+futures-util = { version = "0.3", default-features = false }
+getrandom = "0.2"
+if-addrs = "0.13"
+qrcode = { version = "0.14", default-features = false }
+
+# Spoken alerts, with the voices of the system.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tts = { version = "0.26", default-features = false }
 
 [lib]
 name = "sc_telemetry_hub"

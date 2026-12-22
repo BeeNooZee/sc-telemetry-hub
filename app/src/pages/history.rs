@@ -24,6 +24,9 @@ pub struct HistoryUi {
     sample: bool,
     /// Row opened to show places and vehicles.
     open: Option<usize>,
+    /// Statistics instead of the sessions.
+    pub show_stats: bool,
+    stats: super::stats::StatsUi,
     /// Log on screen instead of the list.
     pub logbook: Option<super::logbook::Logbook>,
     /// Log the app must load.
@@ -134,6 +137,20 @@ pub fn show(ui: &mut Ui, st: &mut HistoryUi) {
         }
         return;
     }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (on, label) in [(false, "Sessions"), (true, tr("Statistiques"))] {
+            let c = if st.show_stats == on { theme::primary() } else { theme::muted() };
+            if super::journal::touch_button(ui, label, c, Vec2::new(130.0, 38.0)).clicked() {
+                st.show_stats = on;
+            }
+        }
+    });
+    ui.add_space(8.0);
+    if st.show_stats {
+        super::stats::show(ui, &mut st.stats, &st.sessions);
+        return;
+    }
     if widgets::is_wide(ui) {
         let h = wide_fit_height(ui);
         wide_row(ui, &[1.0, 1.35], h, |ui, i, slot| match i {
@@ -198,7 +215,9 @@ fn chart_panel(ui: &mut Ui, st: &HistoryUi, slot: Option<&mut Slot>) {
                 return;
             }
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
-            bars(ui, rect, last);
+            let label = |s: &SessionSummary| s.started_at.map_or(String::new(), |d| d.format("%d/%m").to_string());
+            let list: Vec<_> = last.iter().map(|s| (label(s), s.uec_delta as f64)).collect();
+            value_bars(ui, rect, &list, |v| signed_short(v as i64));
         };
         match slot {
             Some(s) => s.fill_with(ui, 120.0, draw),
@@ -207,28 +226,29 @@ fn chart_panel(ui: &mut Ui, st: &HistoryUi, slot: Option<&mut Slot>) {
     });
 }
 
-fn bars(ui: &Ui, rect: Rect, sessions: &[SessionSummary]) {
+/// Bars around zero: (label, value), `show` writes a value.
+pub(crate) fn value_bars(ui: &Ui, rect: Rect, list: &[(String, f64)], show: fn(f64) -> String) {
     let p = ui.painter();
-    let hi = sessions.iter().map(|s| s.uec_delta).max().unwrap_or(0).max(0) as f32;
-    let lo = sessions.iter().map(|s| s.uec_delta).min().unwrap_or(0).min(0) as f32;
-    let span = (hi - lo).max(1.0);
+    let hi = list.iter().map(|b| b.1).fold(0.0, f64::max);
+    let lo = list.iter().map(|b| b.1).fold(0.0, f64::min);
+    let span = (hi - lo).max(1e-6);
     let plot = Rect::from_min_max(rect.min + Vec2::new(78.0, 10.0), rect.max - Vec2::new(6.0, 24.0));
-    let y = |v: f32| plot.bottom() - (v - lo) / span * plot.height();
+    let y = |v: f64| plot.bottom() - ((v - lo) / span) as f32 * plot.height();
     let mut levels = vec![0.0];
     levels.extend([hi, lo].into_iter().filter(|v| (y(*v) - y(0.0)).abs() > 16.0));
     for v in levels {
         let c = if v == 0.0 { theme::line_bright() } else { theme::line() };
         p.line_segment([Pos2::new(plot.left(), y(v)), Pos2::new(plot.right(), y(v))], Stroke::new(1.0, c));
-        let txt = if v == 0.0 { "0".to_string() } else { signed_short(v as i64) };
+        let txt = if v == 0.0 { "0".to_string() } else { show(v) };
         p.text(Pos2::new(plot.left() - 8.0, y(v)), Align2::RIGHT_CENTER, txt, theme::font_mono(12.0), theme::muted());
     }
-    let step = plot.width() / sessions.len() as f32;
+    let step = plot.width() / list.len() as f32;
     let bw = (step * 0.62).min(46.0);
     let label_every = (56.0 / step).ceil().max(1.0) as usize;
     let mouse = ui.input(|i| i.pointer.hover_pos()).filter(|m| rect.contains(*m));
-    for (i, s) in sessions.iter().enumerate() {
+    for (i, (label, v)) in list.iter().enumerate() {
         let x = plot.left() + (i as f32 + 0.5) * step;
-        let v = s.uec_delta as f32;
+        let v = *v;
         let c = if v < 0.0 { theme::bad() } else { theme::good() };
         let hot = mouse.is_some_and(|m| (m.x - x).abs() < step / 2.0);
         let mut bar = Rect::from_two_pos(Pos2::new(x - bw / 2.0, y(0.0)), Pos2::new(x + bw / 2.0, y(v)));
@@ -238,14 +258,12 @@ fn bars(ui: &Ui, rect: Rect, sessions: &[SessionSummary]) {
         p.rect_filled(bar, 0.0, alpha(c, if hot { 0.75 } else { 0.45 }));
         p.line_segment([Pos2::new(bar.left(), y(v)), Pos2::new(bar.right(), y(v))], Stroke::new(2.0, c));
         if i % label_every == 0 {
-            if let Some(d) = s.started_at {
-                let at = Pos2::new(x, rect.bottom() - 10.0);
-                p.text(at, Align2::CENTER_CENTER, d.format("%d/%m").to_string(), theme::font_mono(12.0), theme::muted());
-            }
+            let at = Pos2::new(x, rect.bottom() - 10.0);
+            p.text(at, Align2::CENTER_CENTER, label, theme::font_mono(12.0), theme::muted());
         }
         if hot {
             let above = Pos2::new(x.clamp(plot.left() + 50.0, plot.right() - 50.0), (y(v.max(0.0)) - 4.0).max(rect.top() + 14.0));
-            p.text(above, Align2::CENTER_BOTTOM, signed_short(s.uec_delta), theme::font_mono(14.0), theme::text_bright());
+            p.text(above, Align2::CENTER_BOTTOM, show(v), theme::font_mono(14.0), theme::text_bright());
         }
     }
 }

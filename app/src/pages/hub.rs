@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
-use sc_core::hub::{pack, HubItem, HubModule, HubPage, INFO_MODULES};
+use sc_core::hub::{pack, HubContext, HubItem, HubModule, HubPage, INFO_MODULES};
 use sc_core::i18n::tr;
 use sc_core::{trf, AlertSeverity, TelemetryState};
 use sc_proto::{QuantumTravelState, VehicleComponentDeploymentState, VehicleMasterMode};
@@ -36,6 +36,13 @@ pub struct HubUi {
 }
 
 impl HubUi {
+    /// The situation changed: opens the page made for it. A page being edited stays.
+    pub fn follow(&mut self, context: HubContext, pages: &[HubPage]) {
+        if let (false, Some(i)) = (self.edit, context.page(pages)) {
+            self.page = i;
+        }
+    }
+
     /// Edit mode with a module selected (screenshots).
     pub fn edit_for_display(&mut self) {
         self.edit = true;
@@ -55,10 +62,10 @@ pub struct HubData<'a> {
 
 pub fn show(ui: &mut Ui, pages: &mut Vec<HubPage>, st: &mut HubUi, d: &mut HubData) {
     if pages.is_empty() {
-        pages.push(HubPage { name: "Hub".into(), items: Vec::new() });
+        pages.push(HubPage { name: "Hub".into(), when: None, items: Vec::new() });
     }
     st.page = st.page.min(pages.len() - 1);
-    d.actions.autoload(ui, d.rt, &d.client);
+    d.actions.autoload(ui.ctx(), d.rt, &d.client);
 
     top_bar(ui, pages, st);
     let page = &mut pages[st.page];
@@ -101,7 +108,7 @@ fn top_bar(ui: &mut Ui, pages: &mut Vec<HubPage>, st: &mut HubUi) {
             }
         }
         if st.edit && pages.len() < MAX_PAGES && touch_button(ui, tr("+ Page"), theme::good(), h).clicked() {
-            pages.push(HubPage { name: format!("Hub {}", pages.len() + 1), items: Vec::new() });
+            pages.push(HubPage { name: format!("Hub {}", pages.len() + 1), when: None, items: Vec::new() });
             st.page = pages.len() - 1;
             st.selected = None;
             st.confirm_delete = false;
@@ -129,6 +136,13 @@ fn top_bar(ui: &mut Ui, pages: &mut Vec<HubPage>, st: &mut HubUi) {
                 }
             }
             if let Some(p) = pages.get_mut(st.page) {
+                let label = trf!("Auto : {}", "Auto: {}", p.when.map_or(tr("jamais"), |c| c.label()));
+                let c = if p.when.is_some() { theme::primary() } else { theme::muted() };
+                let hint = tr("Ouvre cette page toute seule dans la situation choisie. Seul l'affichage change.");
+                if touch_button(ui, &label, c, h).on_hover_text(hint).clicked() {
+                    let next = p.when.map_or(0, |c| HubContext::ALL.iter().position(|x| *x == c).map_or(0, |i| i + 1));
+                    p.when = HubContext::ALL.get(next).copied();
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut p.name)
                         .char_limit(18)
@@ -239,7 +253,7 @@ fn palette_panel(ui: &mut Ui, page: &mut HubPage, st: &mut HubUi, d: &mut HubDat
                 };
                 ui.label(RichText::new(msg).color(theme::muted()));
                 if !d.actions.loading() && touch_button(ui, tr("Charger les actions"), theme::primary(), Vec2::ZERO).clicked() {
-                    d.actions.reload(ui, d.rt, &d.client);
+                    d.actions.reload(ui.ctx(), d.rt, &d.client);
                 }
             }
         });
@@ -348,7 +362,7 @@ fn grid(ui: &mut Ui, page: &mut HubPage, st: &mut HubUi, d: &mut HubData) {
         }
     });
     if let Some(f) = fire {
-        actions::send(ui, d.actions, d.rt, &d.client, f);
+        actions::send(ui.ctx(), d.actions, d.rt, &d.client, f);
     }
 }
 
@@ -420,14 +434,7 @@ fn gain_color(n: i64) -> Color32 {
 fn info_module(p: &Painter, r: Rect, m: &HubModule, d: &HubData) {
     let s = &*d.state;
     let (v, inst) = (data::vehicle(s), data::instruments(s));
-    let accent = match m {
-        HubModule::Economy | HubModule::Goal | HubModule::Contract => theme::accent(),
-        HubModule::Defense => theme::shield(),
-        HubModule::Quantum => theme::violet(),
-        HubModule::Vitals => theme::good(),
-        HubModule::Alerts => theme::bad(),
-        _ => theme::primary(),
-    };
+    let accent = crate::remote::view::module_color(m);
     let c = plate(p, r, m.title(), accent);
     let big = (c.height() * 0.3).clamp(30.0, 84.0);
     let needs_ship = matches!(
@@ -603,9 +610,8 @@ fn info_module(p: &Painter, r: Rect, m: &HubModule, d: &HubData) {
     }
 }
 
-/// On/off grid of the main ship systems.
-fn systems(p: &Painter, c: Rect, s: &TelemetryState) {
-    let Some(v) = data::vehicle(s) else { return };
+/// State of the main ship systems (label, color), then the master mode.
+pub(crate) fn system_cells(v: &sc_proto::VehicleState) -> ([(&'static str, Color32); 8], &'static str, Color32) {
     let pw = v.power.as_ref();
     let fs = v.flight.as_ref().and_then(|f| f.state.as_ref());
     let on = |b: Option<bool>| b.map_or(theme::off(), |b| if b { theme::good() } else { theme::bad() });
@@ -632,6 +638,13 @@ fn systems(p: &Painter, c: Rect, s: &TelemetryState) {
         (tr("Feux"), soft(Some(v.lights_enabled))),
         (tr("Posé"), soft(fs.map(|f| f.is_landed))),
     ];
+    (cells, mode, mode_c)
+}
+
+/// On/off grid of the main ship systems.
+fn systems(p: &Painter, c: Rect, s: &TelemetryState) {
+    let Some(v) = data::vehicle(s) else { return };
+    let (cells, mode, mode_c) = system_cells(v);
     let step = ((c.height() - 26.0) / 4.0).clamp(24.0, 40.0);
     let w = c.width() / 2.0;
     for (i, (label, col)) in cells.iter().enumerate() {
@@ -788,7 +801,7 @@ mod tests {
         let mut actions = ActionsUi::default();
         actions.set_actions(sc_mock::actions::triggerable_actions());
         let t = T {
-            pages: vec![HubPage { name: "Hub".into(), items }],
+            pages: vec![HubPage { name: "Hub".into(), when: None, items }],
             ui: HubUi::default(),
             state: TelemetryState::new(60),
             lists: ChecklistsUi::sample(),
@@ -842,6 +855,20 @@ mod tests {
         pointer(&mut h, first(false), false);
         assert_eq!(h.state().actions.sent(), 1);
         for _ in 0..5 {
+            h.step();
+        }
+        assert_eq!(h.state().actions.sent(), 1);
+    }
+
+    #[test]
+    fn a_dangerous_key_must_be_held() {
+        let mut h = harness(vec![HubItem::new(HubModule::Action("v_self_destruct".into()))]);
+        h.step();
+        pointer(&mut h, first(false), true);
+        pointer(&mut h, first(false), false);
+        assert_eq!(h.state().actions.sent(), 0);
+        pointer(&mut h, first(false), true);
+        for _ in 0..200 {
             h.step();
         }
         assert_eq!(h.state().actions.sent(), 1);

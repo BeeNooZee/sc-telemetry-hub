@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>SC Telemetry Hub</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <nav id="tabs"></nav>
+  <span id="status">…</span>
+</header>
+<div id="alerts"></div>
+<main id="grid"></main>
+<form id="pair" hidden>
+  <h1>SC Telemetry Hub</h1>
+  <label for="code">Code affiché dans l'app · Code shown in the app</label>
+  <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="XXXX-XXXX-XXXX">
+  <button>OK</button>
+  <p id="error" role="alert"></p>
+</form>
+<script src="/app.js"></script>
+</body>
+</html>

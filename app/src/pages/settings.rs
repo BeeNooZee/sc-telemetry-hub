@@ -23,6 +23,8 @@ pub struct SettingsUi {
     pub test_sound: bool,
     /// The app looks for a new version.
     pub check_update: bool,
+    /// The app creates another pairing code.
+    pub new_code: bool,
     tab: Tab,
 }
 
@@ -32,13 +34,14 @@ enum Tab {
     General,
     Look,
     Alerts,
+    Remote,
     Help,
 }
 
 impl SettingsUi {
     /// Opens the n-th tab (screenshots).
     pub fn set_tab_for_display(&mut self, n: usize) {
-        self.tab = [Tab::General, Tab::Look, Tab::Alerts, Tab::Help][n.min(3)];
+        self.tab = [Tab::General, Tab::Look, Tab::Alerts, Tab::Help, Tab::Remote][n.min(4)];
     }
 }
 
@@ -61,6 +64,7 @@ pub fn show(
     state: &mut TelemetryState,
     status: &ConnectionStatus,
     update: &UpdateState,
+    remote: &RemoteInfo,
     st: &mut SettingsUi,
 ) -> Option<ConnectionRequest> {
     let mut request = None;
@@ -68,7 +72,7 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let tabs =
-            [(Tab::General, tr("Général")), (Tab::Look, tr("Apparence")), (Tab::Alerts, tr("Alertes")), (Tab::Help, tr("Aide"))];
+            [(Tab::General, tr("Général")), (Tab::Look, tr("Apparence")), (Tab::Alerts, tr("Alertes")), (Tab::Remote, tr("Écrans")), (Tab::Help, tr("Aide"))];
         for (tab, label) in tabs {
             let c = if st.tab == tab { theme::primary() } else { theme::muted() };
             if touch_button(ui, label, c, Vec2::new(130.0, 38.0)).clicked() {
@@ -112,6 +116,14 @@ pub fn show(
             ui.add_space(12.0);
             rules_panel(ui, cfg, &mut Slot::loose(ui));
         }
+        Tab::Remote if wide => wide_row(ui, &[1.3, 1.0], h, |ui, col, slot| match col {
+            0 => remote_panel(ui, cfg, remote, st, slot),
+            _ => remote_help_panel(ui, slot),
+        }),
+        Tab::Remote => widgets::responsive_columns(ui, 2, 480.0, |ui, col| match col {
+            0 => remote_panel(ui, cfg, remote, st, &mut Slot::loose(ui)),
+            _ => remote_help_panel(ui, &mut Slot::loose(ui)),
+        }),
         Tab::Help if wide => wide_row(ui, &[1.6, 1.0], h, |ui, col, slot| match col {
             0 => help_panel(ui, slot),
             _ => about_panel(ui, slot),
@@ -390,8 +402,11 @@ fn alerts_panel(ui: &mut Ui, cfg: &mut AppConfig, test_sound: &mut bool, slot: &
         if cfg.alerts_enabled {
             pref_row(ui, touch, &mut cfg.alert_sound, tr("Son des alertes"), tr("Signal sonore à chaque nouvelle alerte."));
         }
+        if cfg.alerts_enabled && crate::voice::AVAILABLE {
+            pref_row(ui, touch, &mut cfg.alert_voice, tr("Alertes vocales"), tr("Dit le nom de l'alerte avec une voix de votre ordinateur."));
+        }
         ui.add_space(2.0);
-        if cfg.alerts_enabled && cfg.alert_sound {
+        if cfg.alerts_enabled && (cfg.alert_sound || cfg.alert_voice) {
             ui.horizontal(|ui| {
                 field_label(ui, tr("Volume des alertes"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -603,6 +618,107 @@ fn update_panel(ui: &mut Ui, cfg: &mut AppConfig, state: &UpdateState, st: &mut 
                 ui.ctx().open_url(egui::OpenUrl::new_tab(crate::update::RELEASES));
             }
         });
+        slot.fill(ui);
+    });
+}
+
+/// State of the local network screen.
+#[derive(Debug, Clone, Default)]
+pub struct RemoteInfo {
+    pub running: bool,
+    /// Addresses to open on another device, the most likely first.
+    pub urls: Vec<String>,
+    pub clients: usize,
+    pub error: Option<String>,
+}
+
+fn remote_panel(ui: &mut Ui, cfg: &mut AppConfig, info: &RemoteInfo, st: &mut SettingsUi, slot: &mut Slot) {
+    let touch = slot.fixed();
+    widgets::panel(ui, tr("Écrans du réseau local"), "CFG-08", |ui| {
+        pref_row(
+            ui,
+            touch,
+            &mut cfg.remote_enabled,
+            tr("Partager Mon hub sur le Wi-Fi"),
+            tr("Téléphone, tablette ou autre PC : tout appareil avec un navigateur. Rien ne sort de votre réseau."),
+        );
+        if cfg.remote_enabled {
+            pref_row(
+                ui,
+                touch,
+                &mut cfg.remote_actions,
+                tr("Autoriser les actions"),
+                tr("Les écrans associés peuvent appuyer sur les touches de Mon hub. Un appui = une action."),
+            );
+        }
+        ui.add_space(6.0);
+        if let Some(e) = &info.error {
+            ui.label(RichText::new(trf!("Impossible d'ouvrir le serveur : {e}", "Cannot open the server: {e}")).color(theme::bad()));
+        }
+        let Some(url) = info.urls.first().filter(|_| info.running) else {
+            if info.running {
+                ui.label(RichText::new(tr("Aucun réseau local détecté.")).color(theme::warn()));
+            }
+            slot.fill(ui);
+            return;
+        };
+        ui.horizontal_top(|ui| {
+            qr_code(ui, &format!("{url}/#{}", cfg.remote_code), 190.0);
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(tr("Scannez ce code avec l'appareil, connecté au même Wi-Fi.")).color(theme::text()));
+                field_label(ui, tr("Ou ouvrez cette adresse"));
+                for (i, u) in info.urls.iter().take(3).enumerate() {
+                    let c = if i == 0 { theme::primary() } else { theme::muted() };
+                    ui.label(RichText::new(u).font(theme::font_mono(if i == 0 { 19.0 } else { 14.0 })).color(c));
+                }
+                field_label(ui, tr("Et entrez ce code"));
+                let code = crate::remote::pretty_code(&cfg.remote_code);
+                ui.label(RichText::new(code).font(theme::font_mono(22.0)).color(theme::accent()));
+                let n = info.clients;
+                let (msg, c) = if n == 0 { (tr("Aucun écran connecté").to_string(), theme::muted()) } else { (trf!("{n} écran(s) connecté(s)", "{n} screen(s) connected"), theme::good()) };
+                ui.label(RichText::new(msg).font(theme::font_bold(15.0)).color(c));
+                let hint = tr("Déconnecte tous les écrans : il faudra scanner le nouveau code.");
+                if widgets::hud_button(ui, tr("Changer le code"), theme::warn()).on_hover_text(hint).clicked() {
+                    st.new_code = true;
+                }
+            });
+        });
+        slot.fill(ui);
+    });
+}
+
+fn qr_code(ui: &mut Ui, text: &str, size: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let Ok(code) = qrcode::QrCode::new(text) else { return };
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, Color32::WHITE);
+    let n = code.width();
+    // Four modules of margin on each side, as scanners expect.
+    let m = size / (n as f32 + 8.0);
+    for (i, c) in code.to_colors().into_iter().enumerate() {
+        if c == qrcode::Color::Dark {
+            let at = r.min + Vec2::new((i % n) as f32 + 4.0, (i / n) as f32 + 4.0) * m;
+            p.rect_filled(Rect::from_min_size(at, Vec2::splat(m + 0.3)), 0.0, Color32::BLACK);
+        }
+    }
+}
+
+fn remote_help_panel(ui: &mut Ui, slot: &mut Slot) {
+    widgets::panel(ui, tr("À savoir"), "CFG-09", |ui| {
+        for t in [
+            tr("Windows demande une autorisation la première fois : choisissez « Réseaux privés » seulement."),
+            tr("L'app doit rester ouverte sur le PC. Elle peut être réduite."),
+            tr("Chaque PC a son adresse et son code : deux joueurs sur le même Wi-Fi ne se mélangent pas."),
+            tr("La liaison n'est pas chiffrée : à utiliser chez vous, pas sur un Wi-Fi public, et seulement avec vos propres appareils."),
+            tr("Les actions dangereuses (autodestruction, éjection…) demandent un appui d'une seconde, ici comme sur les autres écrans."),
+        ] {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new("›").font(theme::font_bold(17.0)).color(theme::accent()));
+                ui.add(egui::Label::new(RichText::new(t).color(theme::text())).wrap());
+            });
+            ui.add_space(4.0);
+        }
         slot.fill(ui);
     });
 }

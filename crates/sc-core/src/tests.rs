@@ -1302,7 +1302,7 @@ fn ready_made_checklists_follow_the_language_and_personal_ones_do_not() {
     let mut c = Checklists::starter();
     let french = c.clone();
     c.lists.push(Checklist { name: "À moi".into(), steps: vec![Step::manual("Café")], ..Default::default() });
-    let mut pages = vec![HubPage { name: "Hub".into(), items: vec![HubItem::new(HubModule::Checklist("Départ".into()))] }];
+    let mut pages = vec![HubPage { name: "Hub".into(), when: None, items: vec![HubItem::new(HubModule::Checklist("Départ".into()))] }];
     set_lang(Lang::En);
     for (old, new) in c.retranslate() {
         rename_checklist(&mut pages, &old, &new);
@@ -1314,4 +1314,45 @@ fn ready_made_checklists_follow_the_language_and_personal_ones_do_not() {
     set_lang(Lang::Fr);
     c.retranslate();
     assert_eq!(c.lists[..3], french.lists[..]);
+}
+
+// ---------------------------------------------------------------- pages by situation, weeks
+
+#[test]
+fn hub_page_follows_the_situation_once_it_lasts() {
+    use crate::hub::*;
+    let page = |when| HubPage { name: String::new(), when, items: vec![] };
+    let pages = [page(None), page(Some(HubContext::Flight)), page(Some(HubContext::OnFoot))];
+    assert_eq!(HubContext::Quantum.page(&pages), Some(1));
+    assert_eq!(HubContext::Eva.page(&pages), Some(2));
+    assert_eq!(HubContext::Flight.page(&pages[..1]), None);
+
+    let mut f = in_game(1);
+    assert_eq!(HubContext::of(&f), None);
+    actor_state(&mut f);
+    assert_eq!(HubContext::of(&f), Some(HubContext::OnFoot));
+    vehicle(&mut f, "Gladius").flight =
+        Some(VehicleFlight { state: Some(VehicleFlightState { is_landed: true, ..Default::default() }), ..Default::default() });
+    assert_eq!(HubContext::of(&f), Some(HubContext::Landed));
+
+    let mut t = ContextTracker::default();
+    let t0 = Instant::now();
+    let s = |ms| t0 + Duration::from_millis(ms);
+    assert_eq!(t.update(Some(HubContext::OnFoot), s(0)), None);
+    assert_eq!(t.update(Some(HubContext::OnFoot), s(1500)), Some(HubContext::OnFoot));
+    assert_eq!(t.update(Some(HubContext::OnFoot), s(1600)), None);
+    assert_eq!(t.update(Some(HubContext::Flight), s(1700)), None);
+    assert_eq!(t.update(Some(HubContext::OnFoot), s(1800)), None);
+    assert_eq!(t.update(Some(HubContext::Flight), s(3500)), None, "a blip does not count");
+}
+
+#[test]
+fn weeks_start_on_monday_and_keep_gaps() {
+    use chrono::TimeZone;
+    let at = |d| Some(chrono::Local.with_ymd_and_hms(2026, 12, d, 12, 0, 0).unwrap());
+    let s = |d, uec| SessionSummary { started_at: at(d), uec_delta: uec, duration_s: 3600.0, ..Default::default() };
+    // 7 and 21 December 2026 are Mondays, 13 is a Sunday.
+    let w = weekly(&[s(7, 10), s(13, 5), s(21, 1)], chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap(), 3);
+    assert_eq!(w.iter().map(|w| w.totals.uec_delta).collect::<Vec<_>>(), [15, 0, 1]);
+    assert_eq!(w[0].monday, chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap());
 }
