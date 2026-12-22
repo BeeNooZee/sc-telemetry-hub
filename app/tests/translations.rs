@@ -40,7 +40,8 @@ fn visit(dir: &Path, f: &mut impl FnMut(&Path, &str)) {
         if p.is_dir() {
             visit(&p, f);
         } else if p.extension().is_some_and(|x| x == "rs") {
-            f(&p, &std::fs::read_to_string(&p).unwrap());
+            // Git may check the sources out with Windows line endings.
+            f(&p, &std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n"));
         }
     }
 }
