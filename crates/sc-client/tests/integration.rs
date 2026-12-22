@@ -182,6 +182,10 @@ fn frames_flow_and_shutdown_emits_disconnected() {
     }
     assert_eq!(seqs, vec![0, 1, 2, 3, 4]);
     assert_eq!(statuses, vec![ConnectionStatus::Connecting, ConnectionStatus::Connected]);
+    // The callback runs just after each event is sent: the last one may still be on its way.
+    while calls.load(Ordering::SeqCst) < 7 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(calls.load(Ordering::SeqCst) >= 7);
 
     handle.shutdown();
