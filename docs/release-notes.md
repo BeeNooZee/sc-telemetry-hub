@@ -1,19 +1,21 @@
 Tableau de bord compagnon **non officiel** pour Star Citizen (API Telemetry 5.0).
 
-## Nouveautés de la 0.2.0
+## Nouveautés de la 0.3.0
 
-- **Mon hub** : tes propres pages, avec informations, touches d'action et checklists côte à côte.
-- **Checklists** : modèles liés au jeu ou listes à toi, avec des étapes cochées par la télémétrie.
-- **Gains** : objectif aUEC avec temps restant estimé, gain par contrat.
-- **Hangar** : une fiche par vaisseau. **Carnet de vol** : la chronologie de chaque session, depuis l'Historique.
-- **Alertes programmables**, **thèmes de couleurs**, **interface en anglais** (Paramètres).
-- Passage entre écran PC et Xeneon Edge avec F9 ou un bouton.
-- Avis de nouvelle version : l'app demande à GitHub le numéro de la dernière version au démarrage (désactivable dans Paramètres).
+- **Écrans du réseau local** : « Mon hub » s'ouvre dans le navigateur d'un téléphone, d'une tablette ou d'un autre PC du même Wi-Fi, en scannant
+  un QR code (Paramètres > Écrans). Désactivé au départ. Les actions depuis ces écrans demandent un second interrupteur.
+  La liaison n'est pas chiffrée : à utiliser chez soi, pas sur un Wi-Fi public.
+- **Page automatique** : une page du hub peut s'ouvrir toute seule selon la situation (à pied, EVA, posé, en vol, saut quantique).
+- **Alertes vocales** : une voix de l'ordinateur dit le nom de l'alerte (Paramètres > Alertes).
+- **Touches dangereuses** : autodestruction, éjection, sortie d'urgence et largage du cargo demandent un appui d'une seconde.
+- **Statistiques** dans l'Historique : douze dernières semaines et vaisseaux comparés.
 
-Depuis la 0.1.0 : remplacer l'ancien dossier par le nouveau ; les réglages et l'historique sont conservés.
+Mise à jour : remplacer l'ancien dossier par le nouveau ; les réglages et l'historique sont conservés.
 
-*English: custom hub pages, checklists, earnings goal, ship sheets, flight log, programmable alerts, themes and an English interface
-(Paramètres > Apparence > English).*
+Au premier partage, Windows demande une autorisation réseau : choisir « Réseaux privés » seulement.
+
+*English: share your hub with any browser on your Wi-Fi (off by default, not encrypted, home networks only), hub pages that follow the situation,
+spoken alerts, one-second press for dangerous actions, weekly statistics. English interface: Paramètres > Apparence > English.*
 
 ## Installer
 
