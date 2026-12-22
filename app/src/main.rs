@@ -3,7 +3,7 @@
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use sc_telemetry_hub::{app, theme};
+use sc_telemetry_hub::{app, theme, window_mode};
 
 use tracing_subscriber::EnvFilter;
 
@@ -21,6 +21,8 @@ fn main() -> anyhow::Result<()> {
     let edge_flag = std::env::args().any(|a| a == "--edge");
     let edge = edge_flag || sc_core::AppConfig::load().display_mode == sc_core::DisplayMode::XeneonEdge;
 
+    let mode = if edge { sc_core::DisplayMode::XeneonEdge } else { sc_core::DisplayMode::Standard };
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -30,8 +32,8 @@ fn main() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SC Telemetry Hub")
-            .with_inner_size(if edge { [2560.0, 720.0] } else { [1280.0, 800.0] })
-            .with_min_inner_size(if edge { [1280.0, 400.0] } else { [900.0, 560.0] }),
+            .with_inner_size(window_mode::default_size(mode))
+            .with_min_inner_size(window_mode::min_size(mode)),
         ..Default::default()
     };
 

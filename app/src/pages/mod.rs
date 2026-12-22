@@ -59,6 +59,17 @@ impl Page {
         Page::Settings,
     ];
 
+    /// Closest page of the other display mode's navigation.
+    pub fn for_mode(self, mode: sc_core::DisplayMode) -> Page {
+        match (mode, self) {
+            (sc_core::DisplayMode::Standard, Page::EdgeHud) => Page::Dashboard,
+            (sc_core::DisplayMode::Standard, Page::Deck) => Page::Actions,
+            (sc_core::DisplayMode::XeneonEdge, Page::Dashboard) => Page::EdgeHud,
+            (sc_core::DisplayMode::XeneonEdge, Page::Actions) => Page::Deck,
+            (_, p) => p,
+        }
+    }
+
     /// Short tab label (Xeneon Edge tabs).
     pub fn short_label(self) -> &'static str {
         match self {

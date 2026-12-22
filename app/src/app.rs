@@ -9,7 +9,7 @@ use sc_client::{ClientConfig, ClientEvent, ConnectionStatus, TelemetryHandle};
 use sc_core::{AppConfig, DisplayMode, EventKind, TelemetryState};
 
 use crate::pages::{self, Page};
-use crate::{alert_overlay, audio, data, fmt, theme, widgets};
+use crate::{alert_overlay, audio, data, fmt, theme, widgets, window_mode};
 
 /// Max events drained per UI frame (keeps the UI responsive after a stall).
 const MAX_EVENTS_PER_FRAME: usize = 2_000;
@@ -88,6 +88,7 @@ pub struct App {
     /// Offline renderer: frames are fed directly, nothing is read or written on disk.
     offline: bool,
     applied_on_top: Option<bool>,
+    window_mode: window_mode::WindowMode,
     journal: pages::journal::JournalUi,
     actions: pages::actions::ActionsUi,
     session: pages::session::SessionUi,
@@ -124,6 +125,7 @@ impl App {
             audio: Default::default(),
             offline: !connect,
             applied_on_top: None,
+            window_mode: Default::default(),
             journal: Default::default(),
             actions: Default::default(),
             session: Default::default(),
@@ -189,16 +191,25 @@ impl App {
         }
     }
 
-    /// Saves the pinned actions at once, without the unsaved edits of the settings page.
+    /// Saves the pinned actions.
     fn save_favorites(&mut self) {
         if self.demo || self.offline {
             return;
         }
         self.config.favorite_actions = self.actions.favorites.clone();
+        let favorites = self.config.favorite_actions.clone();
+        self.save_only(|c| c.favorite_actions = favorites);
+    }
+
+    /// Saves one setting at once, without the unsaved edits of the settings page.
+    fn save_only(&self, set: impl FnOnce(&mut AppConfig)) {
+        if self.demo || self.offline {
+            return;
+        }
         let mut saved = AppConfig::load();
-        saved.favorite_actions = self.config.favorite_actions.clone();
+        set(&mut saved);
         if let Err(e) = saved.save() {
-            tracing::warn!("favorites: {e:#}");
+            tracing::warn!("config: {e:#}");
         }
     }
 
@@ -457,7 +468,21 @@ impl App {
         }
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            let roomy = ui.available_height() > 150.0;
             ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                if widgets::hud_button(ui, "Mode Xeneon Edge", theme::ACCENT)
+                    .on_hover_text("Passer à l'affichage 2560x720 tactile (F9)")
+                    .clicked()
+                {
+                    self.toggle_display_mode();
+                }
+            });
+            if !roomy {
+                return;
+            }
+            ui.add_space(6.0);
             let small = |ui: &mut Ui, t: String| {
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
@@ -489,10 +514,27 @@ impl App {
         self.config.display_mode = mode;
     }
 
-    /// F11: fullscreen toggle (move the window to the Xeneon Edge first).
+    /// Switches between the computer layout and the Xeneon Edge layout, on the matching page.
+    fn toggle_display_mode(&mut self) {
+        self.set_display_mode(if self.is_edge() { DisplayMode::Standard } else { DisplayMode::XeneonEdge });
+    }
+
+    /// Follows a mode change, wherever it comes from (button, F9, settings page).
+    fn apply_display_mode(&mut self, ctx: &egui::Context, now: Instant) {
+        let mode = self.config.display_mode;
+        if self.window_mode.update(ctx, mode, now) {
+            self.page = self.page.for_mode(mode);
+            self.save_only(|c| c.display_mode = mode);
+        }
+    }
+
+    /// F9: display mode. F11: fullscreen toggle (move the window to the Xeneon Edge first).
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
             self.toggle_fullscreen(ctx);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F9)) {
+            self.toggle_display_mode();
         }
     }
 
@@ -511,6 +553,7 @@ impl App {
 
         let ctx = ui.ctx().clone();
         let mut toggle_full = false;
+        let mut toggle_mode = false;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
@@ -563,6 +606,12 @@ impl App {
                 {
                     toggle_full = true;
                 }
+                if widgets::hud_button(ui, "Mode PC", theme::ACCENT)
+                    .on_hover_text("Passer à l'affichage pour écran d'ordinateur (F9)")
+                    .clicked()
+                {
+                    toggle_mode = true;
+                }
                 let (text, color, hint) = fmt::connection_status(&self.status);
                 let connected = self.status == ConnectionStatus::Connected;
                 let stale = connected && self.state.is_stale(now);
@@ -597,6 +646,9 @@ impl App {
         if toggle_full {
             self.toggle_fullscreen(&ctx);
         }
+        if toggle_mode {
+            self.toggle_display_mode();
+        }
     }
 
     /// Draws the whole UI into `ui` (used by eframe and by the offline renderer).
@@ -608,6 +660,7 @@ impl App {
         let now = Instant::now();
 
         self.handle_shortcuts(&ctx);
+        self.apply_display_mode(&ctx, now);
         let edge = self.is_edge();
         if edge && !Page::EDGE.contains(&self.page) {
             self.page = Page::EdgeHud;
@@ -777,5 +830,35 @@ impl Drop for App {
         if let Some(h) = self.handle.take() {
             h.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f9_switches_mode_and_keeps_the_matching_page() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let app = App::with_context(egui::Context::default(), rt, false, false);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .with_context_setup(theme::apply)
+            .build_ui_state(|ui, app: &mut App| app.draw(ui), app);
+        h.state_mut().set_page(Page::Actions);
+        h.step();
+        for (edge, page) in [(true, Page::Deck), (false, Page::Actions)] {
+            h.key_press(egui::Key::F9);
+            h.step();
+            h.step();
+            assert_eq!(h.state().is_edge(), edge);
+            assert_eq!(h.state().page(), page);
+        }
+        // Pages that exist in both modes stay open.
+        h.state_mut().set_page(Page::History);
+        h.key_press(egui::Key::F9);
+        h.step();
+        h.step();
+        assert_eq!(h.state().page(), Page::History);
     }
 }

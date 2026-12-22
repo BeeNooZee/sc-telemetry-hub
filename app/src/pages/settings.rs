@@ -296,7 +296,7 @@ fn preferences_panel(
             touch,
             &mut edge,
             "Mode écran Xeneon Edge",
-            "Disposition 2560x720 tactile (Corsair Xeneon Edge) : onglets en haut, HUD et deck d'actions. F11 = plein écran.",
+            "Disposition 2560x720 tactile (Corsair Xeneon Edge) : onglets en haut, HUD et deck d'actions. F9 = changer de mode, F11 = plein écran.",
         );
         cfg.display_mode = if edge { sc_core::DisplayMode::XeneonEdge } else { sc_core::DisplayMode::Standard };
         ui.add_space(8.0);

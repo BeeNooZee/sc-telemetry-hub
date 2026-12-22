@@ -28,7 +28,9 @@ Dernière version pour Windows et macOS : [page Releases](https://github.com/Bee
 ![HUD Xeneon Edge](docs/screenshots/edge-hud.png)
 ![Deck Xeneon Edge](docs/screenshots/edge-deck.png)
 
-Lance avec `--edge` (ou active « Mode écran Xeneon Edge » dans Paramètres), glisse la fenêtre sur l'écran puis **F11** / « Plein écran ».
+Change de mode à tout moment avec **F9** ou le bouton « Mode Xeneon Edge » / « Mode PC ». Le choix est conservé au lancement suivant.
+La première fois, glisse la fenêtre sur le Xeneon puis **F11** / « Plein écran » : tant que l'app reste ouverte, chaque mode retrouve ensuite
+son écran, sa taille et son plein écran. `--edge` force ce mode au lancement.
 Onglets tactiles en haut, page **HUD** qui tient sur un seul écran, **Deck** de grosses touches pour les actions du jeu.
 
 ## Fonctionnalités
