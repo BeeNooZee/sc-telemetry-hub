@@ -2,7 +2,7 @@
 
 use egui::Color32;
 use sc_core::checklist::Checklists;
-use sc_core::hub::{HubContext, HubItem, HubModule, HubPage};
+use sc_core::hub::{HubContext, HubItem, HubModule, HubPage, Screen};
 use sc_core::i18n::{self, tr};
 use sc_core::{AlertSeverity, History, TelemetryState};
 use sc_proto::QuantumTravelState;
@@ -21,6 +21,7 @@ const SPARK_POINTS: usize = 60;
 pub struct Input<'a> {
     pub state: &'a TelemetryState,
     pub pages: &'a [HubPage],
+    pub screens: &'a [Screen],
     pub lists: &'a Checklists,
     pub actions: &'a ActionsUi,
     pub goal: &'a GoalView,
@@ -51,10 +52,18 @@ pub fn build(d: &Input) -> Value {
         .iter()
         .map(|p| {
             let name = if p.name.trim().is_empty() { "—" } else { p.name.as_str() };
-            json!({ "name": name, "items": p.items.iter().map(|i| item(i, d)).collect::<Vec<_>>() })
+            json!({ "id": p.id, "name": name, "items": p.items.iter().map(|i| item(i, d)).collect::<Vec<_>>() })
         })
         .collect();
+    // Screens that keep one page: position of that page.
+    let fixed: serde_json::Map<String, Value> = d
+        .screens
+        .iter()
+        .filter_map(|s| Some((s.id.clone(), d.pages.iter().position(|p| s.page != 0 && p.id == s.page)?.into())))
+        .collect();
     json!({
+        "fixed": fixed,
+        "words": { "fixed": tr("Page fixe"), "free": tr("Page libre") },
         "lang": if i18n::is_en() { "en" } else { "fr" },
         "colors": {
             "bg": hex(theme::bg_deep()),

@@ -142,13 +142,18 @@ pub fn show(
             ui.add_space(12.0);
             rules_panel(ui, cfg, &mut Slot::loose(ui));
         }
-        Tab::Remote if wide => wide_row(ui, &[1.3, 1.0], h, |ui, col, slot| match col {
+        Tab::Remote if wide => wide_row(ui, &[1.15, 1.0, 0.9], h, |ui, col, slot| match col {
             0 => remote_panel(ui, cfg, remote, st, slot),
+            1 => screens_panel(ui, cfg, remote, slot),
             _ => remote_help_panel(ui, slot),
         }),
         Tab::Remote => widgets::responsive_columns(ui, 2, 480.0, |ui, col| match col {
             0 => remote_panel(ui, cfg, remote, st, &mut Slot::loose(ui)),
-            _ => remote_help_panel(ui, &mut Slot::loose(ui)),
+            _ => {
+                screens_panel(ui, cfg, remote, &mut Slot::loose(ui));
+                ui.add_space(12.0);
+                remote_help_panel(ui, &mut Slot::loose(ui));
+            }
         }),
         Tab::Report if wide => wide_row(ui, &[1.0, 1.4], h, |ui, col, slot| match col {
             0 => report_panel(ui, &mut st.report, slot),
@@ -662,7 +667,8 @@ pub struct RemoteInfo {
     pub running: bool,
     /// Addresses to open on another device, the most likely first.
     pub urls: Vec<String>,
-    pub clients: usize,
+    /// Ids of the connected screens.
+    pub connected: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -709,7 +715,7 @@ fn remote_panel(ui: &mut Ui, cfg: &mut AppConfig, info: &RemoteInfo, st: &mut Se
                 field_label(ui, tr("Et entrez ce code"));
                 let code = crate::remote::pretty_code(&cfg.remote_code);
                 ui.label(RichText::new(code).font(theme::font_mono(22.0)).color(theme::accent()));
-                let n = info.clients;
+                let n = info.connected.len();
                 let (msg, c) = if n == 0 { (tr("Aucun écran connecté").to_string(), theme::muted()) } else { (trf!("{n} écran(s) connecté(s)", "{n} screen(s) connected"), theme::good()) };
                 ui.label(RichText::new(msg).font(theme::font_bold(15.0)).color(c));
                 let hint = tr("Déconnecte tous les écrans : il faudra scanner le nouveau code.");
@@ -719,6 +725,64 @@ fn remote_panel(ui: &mut Ui, cfg: &mut AppConfig, info: &RemoteInfo, st: &mut Se
             });
         });
         slot.fill(ui);
+    });
+}
+
+/// Name and page of each screen.
+fn screens_panel(ui: &mut Ui, cfg: &mut AppConfig, info: &RemoteInfo, slot: &mut Slot) {
+    widgets::panel(ui, tr("Une page par écran"), "CFG-10", |ui| {
+        let intro = tr("Un écran libre suit les pages automatiques. Un écran fixé garde toujours la même page. Le réglage existe aussi sur l'écran lui-même.");
+        ui.label(RichText::new(intro).color(theme::muted()));
+        ui.add_space(6.0);
+        let pages = &cfg.hub_pages;
+        let mut forget = None;
+        let mut rows = |ui: &mut Ui| {
+            for (i, s) in cfg.remote_screens.iter_mut().enumerate() {
+                let on = info.connected.contains(&s.id);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.set_min_height(38.0);
+                    widgets::led_dot(ui, if on { theme::good() } else { theme::off() }, false);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut s.name)
+                            .id_salt(("screen", &s.id))
+                            .char_limit(24)
+                            .font(theme::font_bold(16.0))
+                            .hint_text(tr("Nom de l'écran"))
+                            .margin(Margin::symmetric(8, 8))
+                            .desired_width(150.0),
+                    );
+                    let at = pages.iter().position(|p| s.page != 0 && p.id == s.page);
+                    let label = match at {
+                        Some(i) if pages[i].name.trim().is_empty() => "—",
+                        Some(i) => &pages[i].name,
+                        None => tr("Page libre"),
+                    };
+                    let c = if at.is_some() { theme::accent() } else { theme::primary() };
+                    let hint = tr("Touchez pour passer à la page suivante.");
+                    if touch_button(ui, label, c, Vec2::new(120.0, 38.0)).on_hover_text(hint).clicked() {
+                        s.page = pages.get(at.map_or(0, |i| i + 1)).map_or(0, |p| p.id);
+                    }
+                    if !on && touch_button(ui, tr("Oublier"), theme::muted(), Vec2::new(0.0, 38.0)).clicked() {
+                        forget = Some(i);
+                    }
+                });
+                ui.add_space(4.0);
+            }
+        };
+        if slot.fixed() {
+            slot.fill_with(ui, 100.0, |ui, h| {
+                egui::ScrollArea::vertical().id_salt("screens").max_height(h).min_scrolled_height(h).auto_shrink([false, false]).show(ui, rows);
+            });
+        } else {
+            rows(ui);
+        }
+        if let Some(i) = forget {
+            cfg.remote_screens.remove(i);
+        }
+        if cfg.remote_screens.is_empty() {
+            widgets::placeholder(ui, tr("Les écrans apparaissent ici dès leur première connexion."));
+        }
     });
 }
 

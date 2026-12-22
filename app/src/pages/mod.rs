@@ -5,6 +5,7 @@ use sc_core::i18n::tr;
 pub mod actions;
 pub mod character;
 pub mod checklists;
+pub mod compare;
 pub mod dashboard;
 pub mod earnings;
 pub mod edge_hud;

@@ -27,6 +27,8 @@ button {
 }
 nav button { --c: var(--muted); }
 nav button[aria-current=true] { --c: var(--primary); }
+#pin { --c: var(--muted); flex: none; }
+#pin[aria-pressed=true] { --c: var(--accent); }
 #status { font: 14px Bold, sans-serif; text-transform: uppercase; white-space: nowrap; }
 #alerts { display: grid; gap: 6px; padding: 0 8px; }
 #alerts div {

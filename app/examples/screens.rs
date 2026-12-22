@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use sc_core::hub::HubContext;
 use sc_telemetry_hub::{app::App, theme};
 
 fn main() {
@@ -17,6 +18,13 @@ fn main() {
     app.config.remote_actions = true;
     app.config.remote_port = port;
     app.config.remote_code = "ABCDEFGHJKLM".into();
+    // Three pages, to try one page per screen.
+    for (name, when) in [("Vol", Some(HubContext::Flight)), ("Combat", None)] {
+        let mut page = app.config.hub_pages[0].clone();
+        (page.id, page.name, page.when) = (0, name.into(), when);
+        page.items.rotate_left(3);
+        app.config.hub_pages.push(page);
+    }
     let mut h = egui_kittest::Harness::builder()
         .with_size([1440.0, 900.0])
         .with_context_setup(theme::apply)

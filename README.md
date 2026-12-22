@@ -47,7 +47,7 @@ Onglets tactiles en haut, page **HUD** qui tient sur un seul écran, **Deck** de
 | Armes | Preset, armes, contre-mesures, réglages, tourelle, retour de force |
 | **Checklists** | Modèles liés au jeu ou listes écrites à la main ; les étapes AUTO se cochent grâce à la télémétrie |
 | Session | aUEC gagnés et aUEC/h, morts, sauts quantiques, distance parcourue, temps à pied/en vol/en EVA, lieux visités, export JSON |
-| **Gains** | Objectif aUEC avec temps restant estimé, solde dans le temps, gain par contrat, contrats les plus rentables |
+| **Gains** | Objectif aUEC avec temps restant estimé, solde dans le temps, gain par contrat, contrats les plus rentables. **Comparateur** : gain par heure, gain moyen et durée de chaque contrat ou donneur, jusqu'à trois côte à côte |
 | Historique | Sessions passées conservées d'un lancement à l'autre : totaux, records, détail, et **carnet de vol** (chronologie) de chaque session. **Statistiques** : douze dernières semaines (gain, temps de jeu, contrats, morts) et vaisseaux comparés |
 | **Hangar** | Une fiche par vaisseau : temps aux commandes, distance, vitesse et G max, sauts, atterrissages, morts |
 | Journal | Événements dérivés (arrivées, juridictions, zone d'armistice, QT, dégâts, gains, CrimeStat, alertes vitales…) avec filtres |
@@ -70,6 +70,8 @@ Paramètres > **Écrans** partage « Mon hub » avec tout appareil du même rés
 il suffit de scanner le QR code (ou d'ouvrir l'adresse et d'entrer le code).
 
 - Désactivé au départ. Les actions depuis ces écrans demandent un second interrupteur et se limitent aux touches placées sur le hub.
+- **Une page par écran** : le bouton « Page libre » / « Page fixe » de l'écran, ou la liste dans Paramètres > Écrans, garde une page sur cet écran
+  (la tablette sur le vaisseau, le téléphone sur la checklist). Un écran libre suit les pages automatiques.
 - Seules les adresses d'un réseau privé sont acceptées, et chaque écran doit connaître le code. « Changer le code » déconnecte tout le monde.
 - La liaison n'est **pas chiffrée** : à utiliser chez soi, pas sur un Wi-Fi public. Sous Windows, autoriser l'app sur les réseaux privés seulement.
 - Port 2950 (`remote_port` dans la configuration).
@@ -135,7 +137,7 @@ Il faut une version du jeu ≥ 5.0.205. Dans `Game.log`, cherche `Local services
 - Seul accès à Internet : au démarrage, l'app demande à GitHub le numéro de la dernière version (GitHub voit donc ton adresse IP, comme pour
   toute visite). Désactivable dans Paramètres > Général. Rien n'est téléchargé ni installé automatiquement.
 - Si « Écrans du réseau local » est activé, le contenu de Mon hub est envoyé aux appareils associés de ton réseau privé, et nulle part ailleurs.
-- Elle stocke en local, sans chiffrement : la configuration (dont la passphrase et le code des écrans), le journal, l'historique des sessions, les checklists
+- Elle stocke en local, sans chiffrement : la configuration (dont la passphrase, le code des écrans, leur nom et leur page), le journal, l'historique des sessions, les checklists
   et un journal technique (1 Mo au plus, les deux derniers lancements).
   Le journal se désactive dans Paramètres ; pour tout effacer, supprime le dossier `sc-telemetry-hub` des données d'application.
 - Une action n'est envoyée au jeu que lorsque tu appuies dessus. Aucune automatisation.
@@ -173,6 +175,7 @@ Aucune installation de `protoc` n'est nécessaire : les `.proto` sont compilés 
 
 - L'API n'est pas rétrocompatible entre les patchs : si CIG change les `.proto`, il faudra les mettre à jour dans `crates/sc-proto/proto`.
 - Le jeu n'annonce pas le paiement des contrats : le gain retenu est la hausse du solde juste après la fin du contrat suivi.
+  Sa durée est le temps pendant lequel il était suivi dans le mobiGlas.
 - Testée avec un simulateur, pas encore avec le vrai jeu.
 - Projet communautaire non affilié à Cloud Imperium Games.
 

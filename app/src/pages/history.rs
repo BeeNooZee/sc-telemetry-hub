@@ -93,15 +93,21 @@ impl HistoryUi {
                     })
                     .collect();
                 let started = now - chrono::Duration::hours((16 - i) * 41 + k);
-                let jobs = [(tr("Livraison"), 14_500), (tr("Prime de sécurité"), 32_000), (tr("Minage"), 21_800)];
+                let jobs = [
+                    (tr("Livraison"), 14_500, "Covalex Shipping", 0.6),
+                    (tr("Prime de sécurité"), 32_000, "Bounty Hunters Guild", 1.5),
+                    (tr("Minage"), 21_800, "Shubin Interstellar", 1.1),
+                ];
                 let contracts = (0..k / 3)
                     .map(|j| {
-                        let (title, pay) = jobs[((i + j) % 3) as usize];
+                        let (title, pay, giver, slow) = jobs[((i + j) % 3) as usize];
                         ContractRecord {
                             at: Some(started + chrono::Duration::minutes(18 * (j + 1))),
                             title: title.to_string(),
                             payout: Some(pay + (k * 137 + j * 911) % 4_000),
-                            duration_s: 620.0 + 97.0 * ((k + 3 * j) % 11) as f64,
+                            duration_s: slow * (620.0 + 97.0 * ((k + 3 * j) % 11) as f64),
+                            contract_id: String::new(),
+                            giver: giver.to_string(),
                         }
                     })
                     .collect();

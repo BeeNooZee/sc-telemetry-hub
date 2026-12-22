@@ -1,6 +1,7 @@
 //! "Gains": savings goal with the time left, balance chart and what each contract paid.
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use sc_core::contracts::{compare, GroupBy};
 use sc_core::i18n::tr;
 use sc_core::{goal_eta_s, trf, AppConfig, ContractRecord, SessionSummary, TelemetryState};
 
@@ -22,6 +23,9 @@ const MAX_ROWS: usize = 60;
 pub struct EarningsUi {
     /// Goal being typed, kept as text.
     amount: Option<String>,
+    /// Comparison instead of the summary.
+    pub show_compare: bool,
+    compare: super::compare::CompareUi,
 }
 
 /// Progress towards the goal, ready to paint.
@@ -78,6 +82,20 @@ impl GoalView {
 }
 
 pub fn show(ui: &mut Ui, cfg: &mut AppConfig, s: &TelemetryState, past: &[SessionSummary], st: &mut EarningsUi) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (on, label) in [(false, tr("Résumé")), (true, tr("Comparateur"))] {
+            let c = if st.show_compare == on { theme::primary() } else { theme::muted() };
+            if super::journal::touch_button(ui, label, c, Vec2::new(130.0, 38.0)).clicked() {
+                st.show_compare = on;
+            }
+        }
+    });
+    ui.add_space(8.0);
+    if st.show_compare {
+        super::compare::show(ui, &mut st.compare, all_contracts(s, past));
+        return;
+    }
     let goal = GoalView::new(cfg, s, past);
     if widgets::is_wide(ui) {
         let h = wide_fit_height(ui);
@@ -269,27 +287,15 @@ fn contracts_panel(ui: &mut Ui, s: &TelemetryState, past: &[SessionSummary], slo
 /// Average by contract title: which ones pay best for the time spent.
 fn kinds_panel(ui: &mut Ui, s: &TelemetryState, past: &[SessionSummary], slot: Option<&mut Slot>) {
     widgets::panel(ui, tr("Les plus rentables"), "ECO-04", |ui| {
-        let mut kinds: Vec<(&str, i64, i64, f64)> = Vec::new();
-        for c in all_contracts(s, past) {
-            let Some(pay) = c.payout else { continue };
-            match kinds.iter_mut().find(|k| k.0 == c.title) {
-                Some(k) => {
-                    k.1 += 1;
-                    k.2 += pay;
-                    k.3 += c.duration_s;
-                }
-                None => kinds.push((&c.title, 1, pay, c.duration_s)),
-            }
-        }
-        let per_hour = |k: &(&str, i64, i64, f64)| k.2 as f64 / (k.3.max(60.0) / 3600.0);
-        kinds.sort_by(|a, b| per_hour(b).total_cmp(&per_hour(a)));
+        let mut kinds = compare(all_contracts(s, past), GroupBy::Contract, None);
+        kinds.retain(|k| k.paid > 0);
         let m = theme::muted();
         table_row(ui, [(tr("CONTRAT"), m), (tr("FAITS"), m), (tr("MOYENNE"), m), ("aUEC/H", m)], true);
         scrolled(ui, "earn_kinds", slot, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             for k in kinds.iter().take(MAX_ROWS) {
-                let (n, avg, ph) = (k.1.to_string(), fmt::group_digits(k.2 / k.1), fmt::group_digits(per_hour(k) as i64));
-                table_row(ui, [(k.0, theme::text_bright()), (&n, m), (&avg, theme::text()), (&ph, theme::accent())], false);
+                let (n, avg, ph) = (k.paid.to_string(), fmt::group_digits(k.average()), fmt::group_digits(k.per_hour() as i64));
+                table_row(ui, [(&k.name, theme::text_bright()), (&n, m), (&avg, theme::text()), (&ph, theme::accent())], false);
             }
             if kinds.is_empty() {
                 widgets::placeholder(ui, tr("Pas encore de contrat payé."));

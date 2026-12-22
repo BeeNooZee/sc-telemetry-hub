@@ -2,12 +2,13 @@
 
 use crate::i18n::tr;
 use crate::trf;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use sc_proto::{
+    ContractDetails,
     game_event::GameEventType, ActorLocomotionState, GameState, Gauge, QuantumTravelState,
     TelemetryStreamResponse, VehicleComponentDeploymentState, VehicleState,
 };
@@ -96,12 +97,14 @@ pub(crate) struct Tracker {
     contract_key: Option<String>,
     objective: Option<String>,
     completed_contracts: HashSet<String>,
-    /// When the tracked contract was first seen.
+    /// When the tracked contract was last picked.
     contract_since: Option<Instant>,
+    /// Seconds already spent on contracts that were tracked before another one.
+    contract_time: HashMap<String, f64>,
     /// Index in `session.contracts` of a finished contract still waiting for its payout.
     unpaid: Option<(usize, Instant)>,
-    /// Key, title, when it stopped being tracked, how long it had been tracked.
-    untracked_contract: Option<(String, String, Instant, f64)>,
+    /// Key, details, when it stopped being tracked.
+    untracked_contract: Option<(String, ContractDetails, Instant)>,
 
     health_low: Alarm,
     oxygen_low: Alarm,
@@ -153,8 +156,13 @@ pub struct ContractRecord {
     pub title: String,
     /// Balance increase seen right after the end; None if there was none.
     pub payout: Option<i64>,
-    /// Time since it was first tracked
+    /// Time during which it was tracked
     pub duration_s: f64,
+    /// Id of the contract in the game, the same each time it is done; empty in old records
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub contract_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub giver: String,
 }
 
 /// Serializable summary of [`SessionStats`] (durations in seconds).
@@ -331,6 +339,8 @@ impl TelemetryState {
         tr.t0 = None;
         tr.last_sample_t = None;
         tr.completed_contracts.clear();
+        tr.contract_time.clear();
+        tr.contract_since = tr.contract_since.map(|_| now);
         tr.untracked_contract = None;
         tr.unpaid = None;
         tr.last_vehicle = None;
@@ -585,7 +595,13 @@ impl TelemetryState {
                         } else {
                             d.contract_id.clone()
                         };
+                        let unfinished = d.objectives_completed < d.objectives_total;
                         if self.tracker.contract_key.as_deref() != Some(key.as_str()) {
+                            self.pause_contract(now);
+                            // The id is the same each time a contract is taken: this is another run.
+                            if unfinished && self.tracker.completed_contracts.remove(&key) {
+                                self.tracker.contract_time.remove(&key);
+                            }
                             self.push_tagged(
                                 EventKind::Economy, EventTag::ContractStart,
                                 trf!("Nouveau contrat suivi : {}", "New tracked contract: {}", d.title),
@@ -593,6 +609,8 @@ impl TelemetryState {
                             self.tracker.contract_key = Some(key.clone());
                             self.tracker.contract_since = Some(now);
                             self.tracker.objective = None;
+                        } else if unfinished && self.tracker.completed_contracts.remove(&key) {
+                            self.reopen_contract(d, now);
                         }
                         let obj = d
                             .current_objective
@@ -610,11 +628,11 @@ impl TelemetryState {
                         }
                         if d.objectives_total > 0
                             && d.objectives_completed >= d.objectives_total
-                            && self.tracker.completed_contracts.insert(key)
+                            && self.tracker.completed_contracts.insert(key.clone())
                         {
                             self.session.contracts_completed += 1;
-                            let since = self.tracker.contract_since.unwrap_or(now);
-                            self.record_contract(&d.title, now.saturating_duration_since(since).as_secs_f64(), None, now);
+                            self.pause_contract(now);
+                            self.record_contract(&key, d, None, now);
                             self.push_tagged(
                                 EventKind::Economy, EventTag::ContractDone,
                                 trf!("Contrat terminé : {}", "Contract completed: {}", d.title),
@@ -625,11 +643,11 @@ impl TelemetryState {
                 }
                 None => {
                     if let Some(c) = self.contract.take() {
+                        self.pause_contract(now);
+                        self.tracker.contract_since = None;
                         let key = self.tracker.contract_key.take().unwrap_or_default();
-                        let since = self.tracker.contract_since.take().unwrap_or(now);
-                        let tracked_s = now.saturating_duration_since(since).as_secs_f64();
                         if !self.tracker.completed_contracts.contains(&key) {
-                            self.tracker.untracked_contract = Some((key, c.title.clone(), now, tracked_s));
+                            self.tracker.untracked_contract = Some((key, c.clone(), now));
                         }
                         self.push_event(
                             EventKind::Economy,
@@ -662,12 +680,13 @@ impl TelemetryState {
                             if let Some(c) = self.session.contracts.get_mut(i) {
                                 c.payout = Some(bal - prev);
                             }
-                        } else if let Some((key, title, at, tracked_s)) = self.tracker.untracked_contract.take() {
+                        } else if let Some((key, details, at)) = self.tracker.untracked_contract.take() {
                             if now.saturating_duration_since(at) <= CONTRACT_PAYOUT_WINDOW
-                                && self.tracker.completed_contracts.insert(key)
+                                && self.tracker.completed_contracts.insert(key.clone())
                             {
                                 self.session.contracts_completed += 1;
-                                self.record_contract(&title, tracked_s, Some(bal - prev), now);
+                                self.record_contract(&key, &details, Some(bal - prev), now);
+                                let title = &details.title;
                                 self.push_tagged(
                                     EventKind::Economy, EventTag::ContractDone,
                                     trf!("Contrat terminé : {title}", "Contract completed: {title}"),
@@ -681,7 +700,7 @@ impl TelemetryState {
                 .tracker
                 .untracked_contract
                 .as_ref()
-                .is_some_and(|(_, _, at, _)| now.saturating_duration_since(*at) > CONTRACT_PAYOUT_WINDOW)
+                .is_some_and(|(_, _, at)| now.saturating_duration_since(*at) > CONTRACT_PAYOUT_WINDOW)
             {
                 self.tracker.untracked_contract = None;
             }
@@ -773,12 +792,38 @@ impl TelemetryState {
         }
     }
 
-    fn record_contract(&mut self, title: &str, duration_s: f64, payout: Option<i64>, now: Instant) {
+    /// Counts the time spent so far on the tracked contract.
+    fn pause_contract(&mut self, now: Instant) {
+        let tr = &mut self.tracker;
+        if let (Some(key), Some(since)) = (&tr.contract_key, tr.contract_since) {
+            *tr.contract_time.entry(key.clone()).or_default() += now.saturating_duration_since(since).as_secs_f64();
+            tr.contract_since = Some(now);
+        }
+    }
+
+    /// A contract counted as finished has objectives left, without having been dropped: either a
+    /// new step showed up late, or it was taken again at once.
+    fn reopen_contract(&mut self, d: &ContractDetails, now: Instant) {
+        let same = |c: &ContractRecord| c.payout.is_none() && c.contract_id == d.contract_id && c.title == d.title;
+        self.tracker.contract_since = Some(now);
+        if self.session.contracts.last().is_some_and(same) {
+            if let Some(early) = self.session.contracts.pop() {
+                let key = if d.contract_id.is_empty() { &d.title } else { &d.contract_id };
+                let waited = self.tracker.unpaid.take().map_or(0.0, |(_, at)| now.saturating_duration_since(at).as_secs_f64());
+                self.tracker.contract_time.insert(key.clone(), early.duration_s + waited);
+                self.session.contracts_completed = self.session.contracts_completed.saturating_sub(1);
+            }
+        }
+    }
+
+    fn record_contract(&mut self, key: &str, d: &ContractDetails, payout: Option<i64>, now: Instant) {
         self.session.contracts.push(ContractRecord {
             at: Some(chrono::Local::now()),
-            title: title.to_string(),
+            title: d.title.clone(),
             payout,
-            duration_s,
+            duration_s: self.tracker.contract_time.remove(key).unwrap_or_default(),
+            contract_id: d.contract_id.clone(),
+            giver: d.giver_name.clone(),
         });
         if payout.is_none() {
             self.tracker.unpaid = Some((self.session.contracts.len() - 1, now));

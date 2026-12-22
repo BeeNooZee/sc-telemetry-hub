@@ -38,6 +38,8 @@ const EDGE_BAR_HEIGHT: f32 = 64.0;
 const EDGE_TAB_WIDTH: f32 = 106.0;
 /// Changed settings are written once they have been stable for this long.
 const SAVE_AFTER: Duration = Duration::from_millis(800);
+/// Screens remembered; the oldest one that is not connected leaves first.
+const MAX_SCREENS: usize = 12;
 /// Pace of the local network screens.
 const SCREEN_EVERY: Duration = Duration::from_millis(200);
 
@@ -364,6 +366,7 @@ impl App {
     /// Everything that must go on while the window is hidden: telemetry, alerts, screens.
     fn tick(&mut self, ctx: &egui::Context, now: Instant) {
         self.apply_settings(ctx);
+        sc_core::hub::number_pages(&mut self.config.hub_pages);
         self.drain_events();
         self.voice.tick(now, self.config.alert_volume, self.config.language);
         let seen = self.state.latest.as_ref().and_then(sc_core::hub::HubContext::of);
@@ -396,11 +399,17 @@ impl App {
             return;
         }
         self.remote.set_code(&self.config.remote_code);
+        self.note_screens();
         let cfg = self.client_config();
         for c in self.remote.commands() {
             match c {
                 remote::Command::Toggle { list, step } => self.checklists.toggle(list, step),
                 remote::Command::Start { list } => self.checklists.start(list),
+                remote::Command::Page { screen, page } => {
+                    if let Some(s) = self.config.remote_screens.iter_mut().find(|s| s.id == screen) {
+                        s.page = page;
+                    }
+                }
                 remote::Command::Action { id, held } => {
                     if self.screen_may_send(&id, held) {
                         pages::actions::send(ctx, &mut self.actions, &self.rt, &cfg, (id, None));
@@ -408,7 +417,7 @@ impl App {
                 }
             }
         }
-        if self.remote.clients() == 0 {
+        if !self.remote.watched() {
             // The next screen must not start with an old view.
             self.remote.publish(String::new());
             return;
@@ -422,6 +431,7 @@ impl App {
             let view = remote::view::build(&remote::view::Input {
                 state: &self.state,
                 pages: &self.config.hub_pages,
+                screens: &self.config.remote_screens,
                 lists: &self.checklists.store,
                 actions: &self.actions,
                 goal: &goal,
@@ -433,6 +443,35 @@ impl App {
             self.remote.publish(view.to_string());
         }
         ctx.request_repaint_after(SCREEN_EVERY);
+    }
+
+    /// Remembers the screens that connect, and frees those whose page is gone.
+    fn note_screens(&mut self) {
+        let seen = self.remote.screens();
+        let (screens, pages) = (&mut self.config.remote_screens, &self.config.hub_pages);
+        for s in &seen {
+            let Some(id) = s.screen.as_ref().filter(|id| !screens.iter().any(|k| k.id == **id)) else { continue };
+            if screens.len() >= MAX_SCREENS {
+                let away = |k: &sc_core::hub::Screen| !seen.iter().any(|s| s.screen.as_ref() == Some(&k.id));
+                let Some(i) = screens.iter().position(away) else { break };
+                screens.remove(i);
+            }
+            let kind = match s.device {
+                remote::Device::Phone => tr("Téléphone"),
+                remote::Device::Tablet => tr("Tablette"),
+                remote::Device::Computer => tr("Ordinateur"),
+            };
+            let mut n = 1;
+            while screens.iter().any(|k| k.name == format!("{kind} {n}")) {
+                n += 1;
+            }
+            screens.push(sc_core::hub::Screen { id: id.clone(), name: format!("{kind} {n}"), page: 0 });
+        }
+        for s in screens.iter_mut().filter(|s| s.page != 0) {
+            if !pages.iter().any(|p| p.id == s.page) {
+                s.page = 0;
+            }
+        }
     }
 
     /// A screen only reaches the keys the player placed on the hub, one at a time.
@@ -460,12 +499,12 @@ impl App {
         if self.offline && self.config.remote_enabled {
             // Screenshots: nothing is started.
             let urls = vec!["http://192.168.1.20:2950".to_string()];
-            return pages::settings::RemoteInfo { running: true, urls, clients: 1, error: None };
+            return pages::settings::RemoteInfo { running: true, urls, connected: vec!["a".into(), "b".into()], error: None };
         }
         pages::settings::RemoteInfo {
             running: self.remote.running(),
             urls: self.remote_urls.clone(),
-            clients: self.remote.clients(),
+            connected: self.remote.screens().into_iter().filter_map(|s| s.screen).collect(),
             error: self.remote.error.clone(),
         }
     }
@@ -568,7 +607,7 @@ impl App {
                     yes(c.remote_enabled),
                     yes(c.remote_actions),
                     yes(self.remote.running()),
-                    self.remote.clients(),
+                    self.remote.screens().len(),
                     self.remote.error
                 ),
             ),
@@ -710,6 +749,11 @@ impl App {
         self.config.hub_pages[0].when = Some(sc_core::hub::HubContext::Flight);
         self.hub.edit_for_display();
         self.checklists.edit_for_display();
+    }
+
+    /// Contract comparison (screenshots).
+    pub fn compare_for_display(&mut self) {
+        self.earnings.show_compare = true;
     }
 
     /// Statistics tab of the history (screenshots).

@@ -7,13 +7,12 @@
 pub mod view;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -42,6 +41,40 @@ pub enum Command {
     },
     Toggle { list: usize, step: usize },
     Start { list: usize },
+    /// The screen keeps this page (its id), or follows the situation again (0).
+    Page { screen: String, page: u32 },
+}
+
+/// Kind of device, as the browser describes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Phone,
+    Tablet,
+    Computer,
+}
+
+/// A connected screen: the id its browser keeps (None while it only checks its pairing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub screen: Option<String>,
+    pub device: Device,
+}
+
+impl Seen {
+    fn from_query(q: &str) -> Self {
+        let get = |k: &str| q.split('&').filter_map(|p| p.split_once('=')).find(|(n, _)| *n == k).map(|(_, v)| v);
+        let device = match get("device") {
+            Some("phone") => Device::Phone,
+            Some("tablet") => Device::Tablet,
+            _ => Device::Computer,
+        };
+        Self { screen: get("screen").filter(|s| valid_screen(s)).map(str::to_owned), device }
+    }
+}
+
+/// 16 hexadecimal digits.
+pub fn valid_screen(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -51,7 +84,8 @@ struct Shared {
     code: RwLock<String>,
     view: watch::Sender<Arc<str>>,
     commands: Mutex<Sender<Command>>,
-    clients: AtomicUsize,
+    /// One entry per open stream.
+    clients: Mutex<Vec<Seen>>,
     fails: Mutex<(u32, Option<Instant>)>,
     wake: Wake,
 }
@@ -130,7 +164,7 @@ impl Remote {
             code: Default::default(),
             view: watch::channel(Arc::from("")).0,
             commands: Mutex::new(tx),
-            clients: AtomicUsize::new(0),
+            clients: Default::default(),
             fails: Default::default(),
             wake,
         };
@@ -145,8 +179,20 @@ impl Remote {
         self.addr.map(|a| a.port())
     }
 
-    pub fn clients(&self) -> usize {
-        self.shared.clients.load(Ordering::Relaxed)
+    /// Connected screens, each one once.
+    pub fn screens(&self) -> Vec<Seen> {
+        let mut out: Vec<Seen> = Vec::new();
+        for c in self.shared.clients.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            if c.screen.is_some() && !out.iter().any(|o| o.screen == c.screen) {
+                out.push(c.clone());
+            }
+        }
+        out
+    }
+
+    /// Someone is waiting for a view.
+    pub fn watched(&self) -> bool {
+        !self.shared.clients.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
     }
 
     /// Changing the code disconnects every screen.
@@ -289,32 +335,36 @@ async fn pair(State(s): State<Arc<Shared>>, Json(p): Json<Pair>) -> Response {
     ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response()
 }
 
-/// Counts a screen for as long as its stream lives.
-struct Client(Arc<Shared>);
+/// Lists a screen for as long as its stream lives.
+struct Client(Arc<Shared>, Seen);
 
 impl Client {
-    fn new(s: Arc<Shared>) -> Self {
-        s.clients.fetch_add(1, Ordering::Relaxed);
+    fn new(s: Arc<Shared>, seen: Seen) -> Self {
+        s.clients.lock().unwrap_or_else(PoisonError::into_inner).push(seen.clone());
         (s.wake)();
-        Self(s)
+        Self(s, seen)
     }
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.0.clients.fetch_sub(1, Ordering::Relaxed);
+        let mut list = self.0.clients.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = list.iter().position(|c| *c == self.1) {
+            list.remove(i);
+        }
+        drop(list);
         (self.0.wake)();
     }
 }
 
-async fn events(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+async fn events(State(s): State<Arc<Shared>>, uri: Uri, headers: HeaderMap) -> Response {
     if !s.paired(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let mut rx = s.view.subscribe();
     // The current view goes out at once.
     rx.mark_changed();
-    let stream = futures_util::stream::unfold((rx, Client::new(s), headers), |(mut rx, client, headers)| async move {
+    let stream = futures_util::stream::unfold((rx, Client::new(s, Seen::from_query(uri.query().unwrap_or_default())), headers), |(mut rx, client, headers)| async move {
         loop {
             let news = tokio::time::timeout(Duration::from_secs(1), rx.changed()).await;
             if !client.0.paired(&headers) || matches!(news, Ok(Err(_))) {
@@ -369,6 +419,17 @@ mod tests {
         assert_ne!(c, new_code().unwrap());
         assert_eq!(pretty_code("ABCDEFGHJKLM"), "ABCD-EFGH-JKLM");
         assert!(!valid_code("") && !valid_code("abcdefghjklm"));
+    }
+
+    #[test]
+    fn screens_are_recognized() {
+        let seen = Seen::from_query("screen=0123456789abcdef&device=tablet");
+        assert_eq!(seen, Seen { screen: Some("0123456789abcdef".into()), device: Device::Tablet });
+        for bad in ["", "screen=", "screen=0123456789ABCDEF", "screen=../../etc/passwd1", "screen=%3Cscript%3E12345"] {
+            assert_eq!(Seen::from_query(bad), Seen { screen: None, device: Device::Computer }, "{bad}");
+        }
+        let c = serde_json::from_str::<Command>(r#"{"do":"page","screen":"0123456789abcdef","page":2}"#).unwrap();
+        assert_eq!(c, Command::Page { screen: "0123456789abcdef".into(), page: 2 });
     }
 
     #[test]

@@ -1302,7 +1302,7 @@ fn ready_made_checklists_follow_the_language_and_personal_ones_do_not() {
     let mut c = Checklists::starter();
     let french = c.clone();
     c.lists.push(Checklist { name: "À moi".into(), steps: vec![Step::manual("Café")], ..Default::default() });
-    let mut pages = vec![HubPage { name: "Hub".into(), when: None, items: vec![HubItem::new(HubModule::Checklist("Départ".into()))] }];
+    let mut pages = vec![HubPage { id: 0, name: "Hub".into(), when: None, items: vec![HubItem::new(HubModule::Checklist("Départ".into()))] }];
     set_lang(Lang::En);
     for (old, new) in c.retranslate() {
         rename_checklist(&mut pages, &old, &new);
@@ -1321,7 +1321,7 @@ fn ready_made_checklists_follow_the_language_and_personal_ones_do_not() {
 #[test]
 fn hub_page_follows_the_situation_once_it_lasts() {
     use crate::hub::*;
-    let page = |when| HubPage { name: String::new(), when, items: vec![] };
+    let page = |when| HubPage { id: 0, name: String::new(), when, items: vec![] };
     let pages = [page(None), page(Some(HubContext::Flight)), page(Some(HubContext::OnFoot))];
     assert_eq!(HubContext::Quantum.page(&pages), Some(1));
     assert_eq!(HubContext::Eva.page(&pages), Some(2));
@@ -1355,4 +1355,124 @@ fn weeks_start_on_monday_and_keep_gaps() {
     let w = weekly(&[s(7, 10), s(13, 5), s(21, 1)], chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap(), 3);
     assert_eq!(w.iter().map(|w| w.totals.uec_delta).collect::<Vec<_>>(), [15, 0, 1]);
     assert_eq!(w[0].monday, chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap());
+}
+
+/// Second, balance, tracked contract (id, objectives done, total).
+type Step<'a> = (u64, i64, Option<(&'a str, u32, u32)>);
+
+fn paid_run(s: &mut TelemetryState, t: Instant, frames: &[Step]) {
+    for (i, (at, uec, c)) in frames.iter().enumerate() {
+        let mut f = in_game(i as u64 + 1);
+        let a = actor_state(&mut f);
+        a.uec_balance = *uec;
+        a.tracked_contract = c.map(|(id, done, total)| ActorContract {
+            revision: i as u32,
+            details: Some(ContractDetails {
+                contract_id: id.into(),
+                title: format!("Contrat {id}"),
+                giver_name: "Covalex".into(),
+                objectives_completed: done,
+                objectives_total: total,
+                ..Default::default()
+            }),
+        });
+        s.ingest(f, t + Duration::from_secs(*at));
+    }
+}
+
+#[test]
+fn a_contract_done_twice_counts_twice() {
+    let mut s = TelemetryState::new(60);
+    paid_run(&mut s, Instant::now(), &[
+        (0, 1_000, Some(("a", 0, 1))),
+        (100, 1_000, Some(("a", 1, 1))),
+        (102, 6_000, None),
+        // Taken again: with, then without, a frame showing it finished.
+        (200, 6_000, Some(("a", 0, 1))),
+        (350, 6_000, None),
+        (352, 13_000, None),
+        // And again, at once.
+        (400, 13_000, Some(("a", 0, 1))),
+        (450, 13_000, Some(("a", 1, 1))),
+        (452, 14_000, Some(("a", 1, 1))),
+        (460, 14_000, Some(("a", 0, 1))),
+        (490, 14_000, Some(("a", 1, 1))),
+        (491, 16_000, Some(("a", 1, 1))),
+    ]);
+    let got: Vec<_> = s.session.contracts.iter().map(|c| (c.duration_s, c.payout)).collect();
+    assert_eq!(got, [(100.0, Some(5_000)), (150.0, Some(7_000)), (50.0, Some(1_000)), (30.0, Some(2_000))]);
+    assert_eq!(s.session.contracts_completed, 4);
+    assert!(s.session.contracts.iter().all(|c| c.contract_id == "a" && c.giver == "Covalex"));
+}
+
+#[test]
+fn contract_time_only_runs_while_it_is_tracked() {
+    let mut s = TelemetryState::new(60);
+    paid_run(&mut s, Instant::now(), &[
+        (0, 1_000, Some(("a", 0, 1))),
+        (100, 1_000, Some(("b", 0, 1))),
+        (400, 1_000, Some(("a", 0, 1))),
+        (450, 1_000, Some(("a", 1, 1))),
+        (451, 2_000, Some(("b", 0, 1))),
+        (500, 2_000, Some(("b", 1, 1))),
+    ]);
+    let got: Vec<_> = s.session.contracts.iter().map(|c| (c.contract_id.as_str(), c.duration_s)).collect();
+    assert_eq!(got, [("a", 150.0), ("b", 349.0)]);
+}
+
+#[test]
+fn a_step_that_shows_up_late_does_not_end_the_contract() {
+    let mut s = TelemetryState::new(60);
+    paid_run(&mut s, Instant::now(), &[
+        (0, 1_000, Some(("a", 0, 1))),
+        (100, 1_000, Some(("a", 1, 1))),
+        (110, 1_000, Some(("a", 1, 2))),
+        (200, 1_000, Some(("a", 2, 2))),
+        (202, 9_000, None),
+    ]);
+    let got: Vec<_> = s.session.contracts.iter().map(|c| (c.duration_s, c.payout)).collect();
+    assert_eq!(got, [(200.0, Some(8_000))]);
+    assert_eq!(s.session.contracts_completed, 1);
+}
+
+#[test]
+fn kinds_of_contracts_are_compared() {
+    use crate::contracts::{compare, GroupBy};
+    let now = chrono::Local::now();
+    let rec = |days: i64, id: &str, title: &str, giver: &str, payout, min: f64| ContractRecord {
+        at: Some(now - chrono::Duration::days(days)),
+        title: title.into(),
+        payout,
+        duration_s: min * 60.0,
+        contract_id: id.into(),
+        giver: giver.into(),
+    };
+    let all = [
+        // Saved by an older version, then the same contract in another language.
+        rec(40, "", "Livraison", "", Some(10_000), 30.0),
+        rec(5, "d1", "Livraison", "Covalex", Some(20_000), 30.0),
+        rec(1, "d1", "Delivery", "Covalex", None, 500.0),
+        rec(2, "b1", "Prime", "BHG", Some(50_000), 60.0),
+    ];
+    let k = compare(&all, GroupBy::Contract, None);
+    assert_eq!(k.iter().map(|k| k.key.as_str()).collect::<Vec<_>>(), ["b1", "d1"]);
+    let d = &k[1];
+    assert_eq!((d.name.as_str(), d.runs, d.paid, d.average(), d.best, d.worst), ("Delivery", 3, 2, 15_000, 20_000, 10_000));
+    assert_eq!((d.per_hour(), d.average_time_s()), (30_000.0, 1800.0));
+    let recent = compare(&all, GroupBy::Contract, Some(now - chrono::Duration::days(30)));
+    assert_eq!(recent.iter().find(|k| k.key == "d1").unwrap().runs, 2);
+    let givers = compare(&all, GroupBy::Giver, None);
+    assert_eq!(givers.iter().map(|k| (k.name.as_str(), k.runs)).collect::<Vec<_>>(), [("BHG", 1), ("Covalex", 2), ("", 1)]);
+    assert!(compare(&[], GroupBy::Contract, None).is_empty());
+}
+
+#[test]
+fn pages_keep_their_number() {
+    let page = |id| hub::HubPage { id, name: String::new(), when: None, items: Vec::new() };
+    let mut p = vec![page(0), page(4), page(4), page(0)];
+    hub::number_pages(&mut p);
+    assert_eq!(p.iter().map(|p| p.id).collect::<Vec<_>>(), [5, 4, 6, 7]);
+    let before = p.clone();
+    hub::number_pages(&mut p);
+    assert_eq!(p, before);
 }

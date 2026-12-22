@@ -62,7 +62,7 @@ pub struct HubData<'a> {
 
 pub fn show(ui: &mut Ui, pages: &mut Vec<HubPage>, st: &mut HubUi, d: &mut HubData) {
     if pages.is_empty() {
-        pages.push(HubPage { name: "Hub".into(), when: None, items: Vec::new() });
+        pages.push(HubPage { id: 0, name: "Hub".into(), when: None, items: Vec::new() });
     }
     st.page = st.page.min(pages.len() - 1);
     d.actions.autoload(ui.ctx(), d.rt, &d.client);
@@ -108,7 +108,7 @@ fn top_bar(ui: &mut Ui, pages: &mut Vec<HubPage>, st: &mut HubUi) {
             }
         }
         if st.edit && pages.len() < MAX_PAGES && touch_button(ui, tr("+ Page"), theme::good(), h).clicked() {
-            pages.push(HubPage { name: format!("Hub {}", pages.len() + 1), when: None, items: Vec::new() });
+            pages.push(HubPage { id: 0, name: format!("Hub {}", pages.len() + 1), when: None, items: Vec::new() });
             st.page = pages.len() - 1;
             st.selected = None;
             st.confirm_delete = false;
@@ -801,7 +801,7 @@ mod tests {
         let mut actions = ActionsUi::default();
         actions.set_actions(sc_mock::actions::triggerable_actions());
         let t = T {
-            pages: vec![HubPage { name: "Hub".into(), when: None, items }],
+            pages: vec![HubPage { id: 0, name: "Hub".into(), when: None, items }],
             ui: HubUi::default(),
             state: TelemetryState::new(60),
             lists: ChecklistsUi::sample(),

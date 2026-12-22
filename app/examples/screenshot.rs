@@ -5,6 +5,7 @@
 //! Append `edge` to render the Corsair Xeneon Edge layout at 2560x720, `en` for English,
 //! `theme=amber` for another theme, `tab=2` for a settings tab, `logbook` for a flight log,
 //! `edit` for the edit mode of the hub and the checklists, `stats` for the statistics,
+//! `compare` for the contract comparison,
 //! `share` for the local network screen (tab=4), `report` for a problem report (tab=5),
 //! `setup=game|service|pass|ok` for the connection assistant.
 
@@ -54,12 +55,21 @@ fn main() {
         app.set_status_for_display(status);
         app.setup_for_display(sc_telemetry_hub::setup::Probe { game, port });
     }
+    if has("compare") {
+        app.compare_for_display();
+    }
     if has("stats") {
         app.stats_for_display();
     }
     if has("share") {
         app.config.remote_enabled = true;
         app.config.remote_code = "ABCDEFGHJKLM".into();
+        let mut page = app.config.hub_pages[0].clone();
+        (page.id, page.name) = (2, "Combat".into());
+        app.config.hub_pages.push(page);
+        app.config.remote_screens = [("a", "Tablette 1", 2), ("b", "Téléphone 1", 0), ("c", "Ordinateur 1", 1)]
+            .map(|(id, name, page)| sc_core::hub::Screen { id: id.into(), name: name.into(), page })
+            .to_vec();
     }
     if has("edit") {
         app.edit_for_display();

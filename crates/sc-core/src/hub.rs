@@ -122,6 +122,9 @@ impl HubItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HubPage {
+    /// Stays the same when pages are renamed or removed; given by [`number_pages`].
+    #[serde(default)]
+    pub id: u32,
     pub name: String,
     /// Shown on its own when the player gets into this situation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,11 +133,32 @@ pub struct HubPage {
     pub items: Vec<HubItem>,
 }
 
+/// A screen of the local network, recognized by the id its browser keeps.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Screen {
+    pub id: String,
+    pub name: String,
+    /// Id of the page it always shows; 0 = free, it follows the situation.
+    pub page: u32,
+}
+
+/// Gives an id to the pages that have none of their own.
+pub fn number_pages(pages: &mut [HubPage]) {
+    for i in 0..pages.len() {
+        let id = pages[i].id;
+        if id == 0 || pages[..i].iter().any(|p| p.id == id) {
+            pages[i].id = pages.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        }
+    }
+}
+
 /// First hub of a new player: information and action keys side by side.
 pub fn default_pages() -> Vec<HubPage> {
     use HubModule::*;
     let key = |id: &str| HubItem::new(Action(id.to_string()));
     vec![HubPage {
+        id: 1,
         name: "Hub".into(),
         when: None,
         items: vec![

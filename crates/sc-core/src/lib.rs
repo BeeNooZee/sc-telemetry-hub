@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 mod alerts;
 mod archive;
 pub mod checklist;
+pub mod contracts;
 pub mod hub;
 pub mod fmt;
 pub mod i18n;
@@ -80,6 +81,8 @@ pub struct AppConfig {
     pub remote_port: u16,
     /// Secret that pairs a screen (created at first use)
     pub remote_code: String,
+    /// Screens seen so far, each with its own page
+    pub remote_screens: Vec<hub::Screen>,
 }
 
 /// Color theme. The layout and the shapes are the same for all of them.
@@ -140,6 +143,7 @@ impl Default for AppConfig {
             remote_actions: false,
             remote_port: 2950,
             remote_code: String::new(),
+            remote_screens: Vec::new(),
         }
     }
 }

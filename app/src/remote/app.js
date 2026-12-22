@@ -9,6 +9,24 @@ const el = (tag, cls, text) => {
 };
 let view = null, page = 0, layout = "", auto = null, source = null, cells = [];
 
+// Id of this screen, kept by the browser: the app remembers its page.
+const me = (() => {
+  const fresh = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+  try {
+    const old = localStorage.getItem("screen");
+    if (/^[0-9a-f]{16}$/.test(old)) return old;
+    localStorage.setItem("screen", fresh);
+  } catch {}
+  return fresh;
+})();
+const device = (() => {
+  const small = Math.min(screen.width, screen.height) < 600;
+  const touch = navigator.maxTouchPoints > 1 && /Android|iPhone|iPad|Macintosh/.test(navigator.userAgent);
+  return touch ? (small ? "phone" : "tablet") : "computer";
+})();
+// Page kept by this screen (null: follows the app), and until when a local change wins over the app's answer.
+let fixed = null, localUntil = 0;
+
 const post = (path, body) => fetch(path, {
   method: "POST", headers: { "Content-Type": "application/json", "X-Sc-Hub": "1" }, body: JSON.stringify(body),
 });
@@ -20,6 +38,7 @@ function askCode(message) {
   $("pair").hidden = false;
   $("grid").hidden = $("alerts").hidden = true;
   $("tabs").replaceChildren();
+  $("pin").hidden = true;
   $("status").textContent = "";
   $("error").textContent = message || "";
 }
@@ -36,7 +55,7 @@ function listen() {
   $("pair").hidden = true;
   $("grid").hidden = $("alerts").hidden = false;
   if (source) source.close();
-  source = new EventSource("/api/events");
+  source = new EventSource(`/api/events?screen=${me}&device=${device}`);
   source.onmessage = (e) => { if (e.data) show(JSON.parse(e.data)); };
   source.onerror = async () => {
     $("status").textContent = "…";
@@ -61,6 +80,8 @@ function show(v) {
     auto = v.auto;
     if (auto !== null) page = auto;
   }
+  if (Date.now() > localUntil) fixed = v.fixed[me] ?? null;
+  if (fixed !== null) page = fixed;
   page = Math.min(page, v.pages.length - 1);
   $("status").textContent = v.status[0];
   $("status").style.color = v.status[1];
@@ -76,13 +97,25 @@ function show(v) {
     let b = tabs.children[i];
     if (!b) {
       b = el("button");
-      b.onclick = () => { page = i; show(view); };
+      b.onclick = () => { page = i; if (fixed !== null) keep(i); else show(view); };
       tabs.append(b);
     }
     if (b.textContent !== p.name) b.textContent = p.name;
     b.setAttribute("aria-current", i === page);
   });
+  const pin = $("pin");
+  pin.hidden = v.pages.length < 2;
+  pin.textContent = fixed !== null ? v.words.fixed : v.words.free;
+  pin.setAttribute("aria-pressed", fixed !== null);
   grid(v.pages[page] ? v.pages[page].items : []);
+}
+
+// Keeps page `i` on this screen, or frees it (null).
+function keep(i) {
+  fixed = i;
+  localUntil = Date.now() + 1000;
+  command({ do: "page", screen: me, page: i === null ? 0 : view.pages[i].id });
+  show(view);
 }
 
 function grid(items) {
@@ -191,6 +224,7 @@ function spark(values, color) {
   return s;
 }
 
+$("pin").onclick = () => keep(fixed === null ? page : null);
 $("pair").onsubmit = (e) => { e.preventDefault(); pair($("code").value); };
 addEventListener("resize", () => { if (view) show(view); });
 
