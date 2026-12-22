@@ -13,7 +13,7 @@ use sc_core::{AppConfig, DisplayMode, EventKind, TelemetryState};
 use crate::pages::{self, Page};
 use crate::pages::history::LogbookRequest;
 use crate::pages::logbook::Logbook;
-use crate::{alert_overlay, audio, data, fmt, remote, theme, update, voice, widgets, window_mode};
+use crate::{alert_overlay, audio, data, diag, fmt, remote, setup, theme, update, voice, widgets, window_mode};
 
 /// Max events drained per UI frame (keeps the UI responsive after a stall).
 const MAX_EVENTS_PER_FRAME: usize = 2_000;
@@ -106,6 +106,10 @@ pub struct App {
     checklists: pages::checklists::ChecklistsUi,
     earnings: pages::earnings::EarningsUi,
     updates: update::Updates,
+    setup: pages::setup::SetupUi,
+    prober: setup::Prober,
+    /// Address and passphrase last tried, not the ones being typed.
+    applied: ClientConfig,
     voice: voice::Voice,
     context: sc_core::hub::ContextTracker,
     remote: remote::Remote,
@@ -161,6 +165,9 @@ impl App {
             ),
             earnings: Default::default(),
             updates: Default::default(),
+            setup: Default::default(),
+            prober: Default::default(),
+            applied: ClientConfig::default(),
             voice: Default::default(),
             context: Default::default(),
             remote: remote::Remote::new(Arc::new(move || wake.request_repaint())),
@@ -174,6 +181,11 @@ impl App {
         };
         if connect && !demo && app.config.check_updates {
             app.updates.check(&app.ctx);
+        }
+        app.applied = app.client_config();
+        if connect {
+            app.setup.open = !demo && !app.config.setup_done && app.config.passphrase.is_empty();
+            app.settings.report.crash = diag::crash_kept();
         }
         app.actions.favorites = app.config.favorite_actions.clone();
         match &app.archive {
@@ -468,8 +480,129 @@ impl App {
         }
     }
 
+    /// Telemetry arrives now.
+    fn receiving(&self, now: Instant) -> bool {
+        self.state.latest.is_some() && !self.state.is_stale(now)
+    }
+
+    fn blocker(&self, now: Instant) -> Option<setup::Blocker> {
+        setup::blocker(&self.applied, &self.status, self.receiving(now), self.prober.last)
+    }
+
+    fn close_setup(&mut self) {
+        if std::mem::take(&mut self.setup.open) {
+            self.config.setup_done = true;
+        }
+    }
+
+    fn show_setup(&mut self, ui: &mut Ui, now: Instant) {
+        if !self.offline {
+            self.prober.tick(&self.ctx, &self.applied.endpoint, now);
+        }
+        let info = pages::setup::Info {
+            blocker: self.blocker(now),
+            probe: self.prober.last,
+            status: &self.status,
+            hz: self.state.rate.hz,
+            debug: self.receiving(now) && data::debug(&self.state).is_some(),
+        };
+        match pages::setup::show(ui, &mut self.config, &mut self.setup, &info) {
+            Some(pages::setup::Request::Connect) => {
+                let (endpoint, passphrase) = (self.config.endpoint.trim().to_string(), self.config.passphrase.trim().to_string());
+                self.save_only(|c| (c.endpoint, c.passphrase) = (endpoint, passphrase));
+                self.connect();
+            }
+            Some(pages::setup::Request::Close) => self.close_setup(),
+            Some(pages::setup::Request::Report) => self.open_report(),
+            None => {}
+        }
+    }
+
+    fn open_report(&mut self) {
+        self.close_setup();
+        self.settings.open_report();
+        self.page = Page::Settings;
+    }
+
+    /// Text of the problem report. Each line is chosen here: nothing else of the settings goes in.
+    fn report(&self, now: Instant) -> String {
+        let c = &self.config;
+        let yes = |b: bool| if b { "oui" } else { "non" }.to_string();
+        let client = &self.applied;
+        let probe = self.prober.last.unwrap_or_else(|| setup::look(&client.endpoint));
+        let latest = self.state.latest.as_ref().filter(|_| self.receiving(now));
+        let parts: Vec<&str> = latest
+            .map(|f| {
+                [("personnage", f.actor.is_some()), ("véhicule", f.vehicle.is_some()), ("armes", f.weapons.is_some()), ("jeu", f.game.is_some())]
+            })
+            .into_iter()
+            .flatten()
+            .filter_map(|(n, there)| there.then_some(n))
+            .collect();
+        let own = client.endpoint.trim_end_matches('/') == sc_proto::DEFAULT_ENDPOINT;
+        let modules: usize = c.hub_pages.iter().map(|p| p.items.len()).sum();
+        let note = self.settings.report.note.trim();
+        let facts = [
+            ("Date", chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z").to_string()),
+            ("Version", env!("CARGO_PKG_VERSION").to_string()),
+            ("Système", format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)),
+            ("Description", if note.is_empty() { "(aucune)".into() } else { note.to_string() }),
+            ("Démo", yes(self.demo)),
+            ("Affichage", format!("{:?}, thème {:?}, langue {:?}", c.display_mode, c.theme, c.language)),
+            ("État de la liaison", format!("{:?}", self.status)),
+            ("Ce qui bloque", format!("{:?}", setup::blocker(client, &self.status, latest.is_some(), Some(probe)))),
+            ("Jeu lancé", probe.game.map_or("inconnu".into(), yes)),
+            ("Télémétrie joignable", yes(probe.port)),
+            ("Adresse d'origine", yes(own)),
+            ("Phrase secrète renseignée", yes(!c.passphrase.trim().is_empty())),
+            ("Trames", format!("{:.1} Hz, {} reçues, {} perdues", self.state.rate.hz, self.state.rate.total, self.state.rate.dropped)),
+            ("Données présentes", if parts.is_empty() { "aucune".into() } else { parts.join(", ") }),
+            ("Infos de performance", yes(latest.is_some() && data::debug(&self.state).is_some())),
+            ("Actions connues", self.actions.known_count().to_string()),
+            ("Hub", format!("{} pages, {modules} modules", c.hub_pages.len())),
+            ("Alertes", format!("actives {}, son {}, voix {}", yes(c.alerts_enabled), yes(c.alert_sound), yes(c.alert_voice))),
+            (
+                "Écrans du réseau",
+                format!(
+                    "activés {}, actions {}, serveur {}, connectés {}, erreur {:?}",
+                    yes(c.remote_enabled),
+                    yes(c.remote_actions),
+                    yes(self.remote.running()),
+                    self.remote.clients(),
+                    self.remote.error
+                ),
+            ),
+        ];
+        let player = data::actor_state(&self.state).map(|a| a.player_name.as_str());
+        let dirs = directories::UserDirs::new();
+        diag::build(&facts, &diag::Cleaner::new(c, player, dirs.as_ref().map(|d| d.home_dir())))
+    }
+
+    fn handle_report(&mut self, now: Instant) {
+        use pages::settings::ReportRequest;
+        match self.settings.report.request.take() {
+            Some(ReportRequest::Prepare) => {
+                let text = self.report(now);
+                let saved = diag::save(&text).map_err(|e| format!("{e:#}"));
+                if saved.is_ok() {
+                    // Now part of the file.
+                    diag::forget_crash();
+                    self.settings.report.crash = false;
+                }
+                self.settings.report.text = Some(text);
+                self.settings.report.saved = Some(saved);
+            }
+            Some(ReportRequest::ForgetCrash) => {
+                diag::forget_crash();
+                self.settings.report.crash = false;
+            }
+            None => {}
+        }
+    }
+
     fn connect(&mut self) {
         let cfg = self.client_config();
+        self.applied = cfg.clone();
         if let Some(h) = &self.handle {
             h.update_config(cfg);
             return;
@@ -492,6 +625,7 @@ impl App {
 
     fn set_status(&mut self, status: ConnectionStatus) {
         if status != self.status {
+            tracing::info!("connection: {status:?}");
             let (text, _, hint) = fmt::connection_status(&status);
             let msg = if hint.is_empty() {
                 trf!("Connexion : {text}", "Connection: {text}")
@@ -583,6 +717,24 @@ impl App {
         self.history.show_stats = true;
     }
 
+    /// Opens the connection assistant as if `probe` had been seen (screenshots).
+    pub fn setup_for_display(&mut self, probe: setup::Probe) {
+        self.setup.open = true;
+        self.prober.last = Some(probe);
+    }
+
+    /// Where the assistant drew its main button (tests).
+    pub fn connect_button_for_test(&self) -> Option<Pos2> {
+        self.setup.button
+    }
+
+    /// Shows a report without writing a file (screenshots).
+    pub fn report_for_display(&mut self) {
+        self.settings.report.crash = true;
+        self.settings.report.text = Some(self.report(Instant::now()));
+        self.settings.report.saved = Some(Ok("~/Downloads/sc-hub-rapport-2026-12-22-14h05m00.txt".into()));
+    }
+
     pub fn checklists_for_display(&mut self) -> &mut pages::checklists::ChecklistsUi {
         &mut self.checklists
     }
@@ -593,7 +745,8 @@ impl App {
         self.actions.favorites = favorites.iter().map(|f| f.to_string()).collect();
     }
 
-    fn top_bar(&self, ui: &mut Ui, now: Instant) {
+    fn top_bar(&mut self, ui: &mut Ui, now: Instant) {
+        let mut open_setup = false;
         let s = &self.state;
         let rect = ui.max_rect();
         // Strip background + bottom glow line.
@@ -608,7 +761,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(
-                    RichText::new(self.page.label().to_uppercase())
+                    RichText::new(if self.setup.open { tr("Assistant de connexion") } else { self.page.label() }.to_uppercase())
                         .font(theme::font_display(20.0))
                         .color(theme::text_bright())
                         .extra_letter_spacing(2.0),
@@ -625,7 +778,7 @@ impl App {
                 let (text, color, hint) = fmt::connection_status(&self.status);
                 let connected = self.status == ConnectionStatus::Connected;
                 let stale = connected && s.is_stale(now);
-                widgets::pill(ui, text, if stale { theme::warn() } else { color }).on_hover_text(&hint);
+                open_setup |= status_pill(ui, text, if stale { theme::warn() } else { color }, &hint, !connected);
                 widgets::led_dot(ui, if stale { theme::warn() } else { color }, connected);
                 if self.demo {
                     widgets::badge(ui, tr("Démo"), theme::violet());
@@ -660,6 +813,7 @@ impl App {
                 chip(ui, tr("Pilote"), name, theme::primary());
             });
         });
+        self.setup.open |= open_setup;
     }
 
     fn side_nav(&mut self, ui: &mut Ui) {
@@ -687,7 +841,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = 2.0;
         let row_h = ((ui.available_height() - 84.0) / Page::ALL.len() as f32 - 2.0).clamp(24.0, 40.0);
         for (i, page) in Page::ALL.into_iter().enumerate() {
-            let selected = self.page == page;
+            let selected = self.page == page && !self.setup.open;
             let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
             let hovered = resp.hovered();
             let p = ui.painter();
@@ -725,6 +879,7 @@ impl App {
             );
             if resp.clicked() {
                 self.page = page;
+                self.close_setup();
             }
             if hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -744,9 +899,19 @@ impl App {
                 }
             });
             if let Some(v) = self.updates.available() {
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
                     update_button(ui, v);
+                });
+            }
+            if self.settings.report.crash {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    if report_button(ui) {
+                        self.open_report();
+                    }
                 });
             }
             if !roomy {
@@ -824,6 +989,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let mut toggle_full = false;
         let mut toggle_mode = false;
+        let mut open_setup = false;
+        let mut open_report = false;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
@@ -833,7 +1000,7 @@ impl App {
             // Touch tabs.
             let time = ui.input(|i| i.time);
             for page in Page::EDGE {
-                let selected = self.page == page;
+                let selected = self.page == page && !self.setup.open;
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(EDGE_TAB_WIDTH, EDGE_BAR_HEIGHT - 14.0), Sense::click());
                 let p = ui.painter();
                 let pts = widgets::chamfer(r, 9.0);
@@ -863,6 +1030,7 @@ impl App {
                 );
                 if resp.clicked() {
                     self.page = page;
+                    self.close_setup();
                 }
             }
 
@@ -885,10 +1053,11 @@ impl App {
                 if let Some(v) = self.updates.available() {
                     update_button(ui, v);
                 }
+                open_report = self.settings.report.crash && report_button(ui);
                 let (text, color, hint) = fmt::connection_status(&self.status);
                 let connected = self.status == ConnectionStatus::Connected;
                 let stale = connected && self.state.is_stale(now);
-                widgets::pill(ui, text, if stale { theme::warn() } else { color }).on_hover_text(&hint);
+                open_setup |= status_pill(ui, text, if stale { theme::warn() } else { color }, &hint, !connected);
                 widgets::led_dot(ui, if stale { theme::warn() } else { color }, connected);
                 if self.demo {
                     widgets::badge(ui, tr("Démo"), theme::violet());
@@ -916,6 +1085,10 @@ impl App {
                 chip(ui, tr("Pilote"), name, theme::primary());
             });
         });
+        self.setup.open |= open_setup;
+        if open_report {
+            self.open_report();
+        }
         if toggle_full {
             self.toggle_fullscreen(&ctx);
         }
@@ -969,6 +1142,14 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(margin))
             .show(ui, |ui| {
+                if self.setup.open {
+                    egui::ScrollArea::vertical().id_salt("setup").auto_shrink([false, false]).show(ui, |ui| {
+                        ui.set_max_width(ui.available_width() - 10.0);
+                        pages::header(ui, tr("Assistant de connexion"), false);
+                        self.show_setup(ui, now);
+                    });
+                    return;
+                }
                 let stale = self.state.latest.is_some() && self.state.is_stale(now);
                 match self.page {
                     // Pages that manage their own layout (no outer scroll).
@@ -1065,6 +1246,8 @@ impl App {
         if std::mem::take(&mut self.settings.check_update) {
             self.updates.check(&ctx);
         }
+        self.setup.open |= std::mem::take(&mut self.settings.open_setup);
+        self.handle_report(now);
         if std::mem::take(&mut self.settings.new_code) {
             self.renew_code();
         }
@@ -1086,6 +1269,18 @@ impl App {
         // Smooth HUD animations (~20 fps) without burning CPU.
         ctx.request_repaint_after(Duration::from_millis(50));
     }
+}
+
+/// Connection status; opens the assistant while something is wrong.
+fn status_pill(ui: &mut Ui, text: &str, color: Color32, hint: &str, problem: bool) -> bool {
+    let r = widgets::pill(ui, text, color).on_hover_text(hint);
+    problem && r.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// Notice of an internal error.
+fn report_button(ui: &mut Ui) -> bool {
+    let hint = tr("L'app a rencontré une erreur interne. Un rapport aiderait à la corriger.");
+    widgets::hud_button(ui, tr("Signaler"), theme::warn()).on_hover_text(hint).clicked()
 }
 
 /// Notice of a new version: opens the download page.
@@ -1165,6 +1360,27 @@ impl Drop for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_holds_no_secret() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut app = App::with_context(egui::Context::default(), rt, false, false);
+        app.prober.last = Some(Default::default());
+        app.config.passphrase = "Hush-Hush-42".into();
+        app.config.remote_code = "ABCDEFGHJKLM".into();
+        app.config.uec_goal_name = "my own plan".into();
+        app.settings.report.note = "typed Hush-Hush-42 as MockPilot".into();
+        let mut sim = sc_mock::Simulator::new(1);
+        for i in 0..1200 {
+            app.state.ingest(sim.frame(Duration::from_millis(50 * i)), Instant::now());
+        }
+        let name = data::actor_state(&app.state).unwrap().player_name.clone();
+        let text = app.report(Instant::now());
+        assert!(!name.is_empty() && text.contains("Phrase secrète renseignée : oui"), "{text}");
+        for no in ["Hush", "ABCDEFGHJKLM", "my own plan", name.as_str(), "Stanton"] {
+            assert!(!text.contains(no), "{no} in {text}");
+        }
+    }
 
     #[test]
     fn a_screen_only_reaches_the_allowed_keys_of_the_hub() {

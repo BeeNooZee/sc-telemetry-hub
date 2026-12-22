@@ -3,17 +3,11 @@
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use sc_telemetry_hub::{app, theme, window_mode};
-
-use tracing_subscriber::EnvFilter;
+use sc_telemetry_hub::{app, diag, theme, window_mode};
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,sc_telemetry_hub=debug")),
-        )
-        .init();
+    diag::init_log();
+    diag::keep_crashes();
 
     // `--demo`: run the built-in simulated game (sc-mock) instead of the real game stream.
     let demo = std::env::args().any(|a| a == "--demo");

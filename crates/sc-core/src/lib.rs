@@ -35,6 +35,8 @@ pub struct AppConfig {
     pub passphrase: String,
     /// Connect automatically at startup
     pub auto_connect: bool,
+    /// The first launch assistant was closed once
+    pub setup_done: bool,
     /// Seconds of history kept for charts
     pub history_seconds: u32,
     /// Write a JSONL session log of notable events
@@ -113,6 +115,7 @@ impl Default for AppConfig {
             endpoint: sc_proto::DEFAULT_ENDPOINT.to_string(),
             passphrase: String::new(),
             auto_connect: true,
+            setup_done: false,
             history_seconds: 300,
             session_log_enabled: true,
             always_on_top: false,
@@ -165,7 +168,8 @@ impl AppConfig {
             Ok(text) => match toml::from_str::<AppConfig>(&text) {
                 Ok(cfg) => cfg,
                 Err(e) => {
-                    tracing::warn!("corrupt config {}: {e}; using defaults", path.display());
+                    // The full error quotes the file, which holds the passphrase.
+                    tracing::warn!("corrupt config {}: {}; using defaults", path.display(), e.message());
                     Self::default()
                 }
             },

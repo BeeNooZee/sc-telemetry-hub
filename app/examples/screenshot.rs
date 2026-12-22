@@ -5,7 +5,8 @@
 //! Append `edge` to render the Corsair Xeneon Edge layout at 2560x720, `en` for English,
 //! `theme=amber` for another theme, `tab=2` for a settings tab, `logbook` for a flight log,
 //! `edit` for the edit mode of the hub and the checklists, `stats` for the statistics,
-//! `share` for the local network screen (tab=4).
+//! `share` for the local network screen (tab=4), `report` for a problem report (tab=5),
+//! `setup=game|service|pass|ok` for the connection assistant.
 
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,17 @@ fn main() {
     app.config.uec_goal = 2_500_000;
     app.config.uec_goal_name = "Cutlass Black".into();
     app.show_for_display(value("tab=").and_then(|t| t.parse().ok()).unwrap_or(0), has("logbook"));
+    if let Some(k) = value("setup=") {
+        use sc_client::ConnectionStatus as S;
+        let (status, game, port) = match k.as_str() {
+            "game" => (S::Unavailable(String::new()), Some(false), false),
+            "service" => (S::Unavailable(String::new()), Some(true), false),
+            "pass" => (S::AuthFailed(String::new()), Some(true), true),
+            _ => (S::Connected, Some(true), true),
+        };
+        app.set_status_for_display(status);
+        app.setup_for_display(sc_telemetry_hub::setup::Probe { game, port });
+    }
     if has("stats") {
         app.stats_for_display();
     }
@@ -67,6 +79,10 @@ fn main() {
         let frame = sim.frame(Duration::from_secs_f64(t));
         app.checklists_for_display().update(&frame);
         app.state.ingest(frame, base + Duration::from_secs_f64(t));
+    }
+
+    if has("report") {
+        app.report_for_display();
     }
 
     let mut harness = Harness::builder()

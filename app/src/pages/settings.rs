@@ -25,6 +25,9 @@ pub struct SettingsUi {
     pub check_update: bool,
     /// The app creates another pairing code.
     pub new_code: bool,
+    /// The app opens the first launch assistant.
+    pub open_setup: bool,
+    pub report: ReportUi,
     tab: Tab,
 }
 
@@ -36,12 +39,35 @@ enum Tab {
     Alerts,
     Remote,
     Help,
+    Report,
+}
+
+/// Problem report: made by the app, read here by the player.
+#[derive(Default)]
+pub struct ReportUi {
+    /// What the player was doing, in their words.
+    pub note: String,
+    pub text: Option<String>,
+    pub saved: Option<Result<std::path::PathBuf, String>>,
+    /// An internal error was kept, during this launch or the one before.
+    pub crash: bool,
+    pub request: Option<ReportRequest>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportRequest {
+    Prepare,
+    ForgetCrash,
 }
 
 impl SettingsUi {
+    pub fn open_report(&mut self) {
+        self.tab = Tab::Report;
+    }
+
     /// Opens the n-th tab (screenshots).
     pub fn set_tab_for_display(&mut self, n: usize) {
-        self.tab = [Tab::General, Tab::Look, Tab::Alerts, Tab::Help, Tab::Remote][n.min(4)];
+        self.tab = [Tab::General, Tab::Look, Tab::Alerts, Tab::Help, Tab::Remote, Tab::Report][n.min(5)];
     }
 }
 
@@ -72,7 +98,7 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let tabs =
-            [(Tab::General, tr("Général")), (Tab::Look, tr("Apparence")), (Tab::Alerts, tr("Alertes")), (Tab::Remote, tr("Écrans")), (Tab::Help, tr("Aide"))];
+            [(Tab::General, tr("Général")), (Tab::Look, tr("Apparence")), (Tab::Alerts, tr("Alertes")), (Tab::Remote, tr("Écrans")), (Tab::Help, tr("Aide")), (Tab::Report, tr("Signaler"))];
         for (tab, label) in tabs {
             let c = if st.tab == tab { theme::primary() } else { theme::muted() };
             if touch_button(ui, label, c, Vec2::new(130.0, 38.0)).clicked() {
@@ -124,12 +150,20 @@ pub fn show(
             0 => remote_panel(ui, cfg, remote, st, &mut Slot::loose(ui)),
             _ => remote_help_panel(ui, &mut Slot::loose(ui)),
         }),
+        Tab::Report if wide => wide_row(ui, &[1.0, 1.4], h, |ui, col, slot| match col {
+            0 => report_panel(ui, &mut st.report, slot),
+            _ => report_text_panel(ui, &st.report, slot),
+        }),
+        Tab::Report => widgets::responsive_columns(ui, 2, 480.0, |ui, col| match col {
+            0 => report_panel(ui, &mut st.report, &mut Slot::loose(ui)),
+            _ => report_text_panel(ui, &st.report, &mut Slot::loose(ui)),
+        }),
         Tab::Help if wide => wide_row(ui, &[1.6, 1.0], h, |ui, col, slot| match col {
-            0 => help_panel(ui, slot),
+            0 => help_panel(ui, &mut st.open_setup, slot),
             _ => about_panel(ui, slot),
         }),
         Tab::Help => widgets::responsive_columns(ui, 2, 520.0, |ui, col| match col {
-            0 => help_panel(ui, &mut Slot::loose(ui)),
+            0 => help_panel(ui, &mut st.open_setup, &mut Slot::loose(ui)),
             _ => about_panel(ui, &mut Slot::loose(ui)),
         }),
     }
@@ -298,7 +332,7 @@ fn status_block(ui: &mut Ui, text: &str, color: Color32, hint: &str, endpoint: &
     );
 }
 
-fn field_label(ui: &mut Ui, text: &str) {
+pub(crate) fn field_label(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text.to_uppercase())
             .font(theme::font_bold(12.5))
@@ -308,7 +342,7 @@ fn field_label(ui: &mut Ui, text: &str) {
 }
 
 /// Chamfered recessed frame around an input; border lights up when focused.
-fn hud_field(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> Response) -> Response {
+pub(crate) fn hud_field(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> Response) -> Response {
     let bg = ui.painter().add(Shape::Noop);
     let inner = egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 4, bottom: 4 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -842,8 +876,99 @@ fn step_slider(ui: &mut Ui, value: &mut u32, min: u32, max: u32, ticks: &[(u32, 
 
 // ============================================================ help & about
 
-fn help_panel(ui: &mut Ui, slot: &mut Slot) {
+fn report_panel(ui: &mut Ui, st: &mut ReportUi, slot: &mut Slot) {
+    widgets::panel(ui, tr("Signaler un problème"), "SYS-02", |ui| {
+        let line = |ui: &mut Ui, t: &str, c| {
+            ui.label(RichText::new(t).color(c));
+        };
+        if st.crash {
+            line(ui, tr("L'app a rencontré une erreur interne. Un rapport aiderait à la corriger."), theme::warn());
+            ui.add_space(4.0);
+        }
+        line(
+            ui,
+            tr("Prépare un fichier texte à donner à la personne qui vous aide. L'app n'envoie rien : relisez-le, puis transmettez-le vous-même."),
+            theme::text(),
+        );
+        ui.add_space(4.0);
+        line(
+            ui,
+            tr("Retirés du fichier : phrase secrète, code des écrans, nom du joueur, nom d'utilisateur de l'ordinateur et adresses réseau."),
+            theme::muted(),
+        );
+        ui.add_space(8.0);
+        field_label(ui, tr("Que faisiez-vous ? (facultatif)"));
+        hud_field(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut st.note)
+                    .frame(egui::Frame::NONE)
+                    .margin(Margin::symmetric(4, 4))
+                    .desired_rows(3)
+                    .char_limit(2000)
+                    .font(theme::font_body(16.0))
+                    .text_color(theme::text_bright())
+                    .desired_width(ui.available_width()),
+            )
+        });
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+            if widgets::hud_button(ui, tr("Préparer le rapport"), theme::good()).clicked() {
+                st.request = Some(ReportRequest::Prepare);
+            }
+            if st.crash && widgets::hud_button(ui, tr("Ignorer l'erreur"), theme::muted()).clicked() {
+                st.request = Some(ReportRequest::ForgetCrash);
+            }
+        });
+        match &st.saved {
+            Some(Ok(path)) => {
+                ui.add_space(6.0);
+                field_label(ui, tr("Fichier enregistré"));
+                ui.label(RichText::new(path.display().to_string()).font(theme::font_mono(13.5)).color(theme::good()));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if widgets::hud_button(ui, tr("Ouvrir le dossier"), theme::primary()).clicked() {
+                        crate::diag::show_in_folder(path);
+                    }
+                    if let (true, Some(t)) = (widgets::hud_button(ui, tr("Copier le texte"), theme::primary()).clicked(), &st.text) {
+                        ui.ctx().copy_text(t.clone());
+                    }
+                });
+            }
+            Some(Err(e)) => line(ui, &trf!("Échec de l'enregistrement : {e}", "Save failed: {e}"), theme::bad()),
+            None => {}
+        }
+        slot.fill(ui);
+    });
+}
+
+fn report_text_panel(ui: &mut Ui, st: &ReportUi, slot: &mut Slot) {
+    widgets::panel(ui, tr("Contenu du rapport"), "SYS-03", |ui| {
+        let Some(text) = &st.text else {
+            widgets::placeholder(ui, tr("Le contenu s'affichera ici avant l'envoi."));
+            slot.fill(ui);
+            return;
+        };
+        let body = |ui: &mut Ui, h: f32| {
+            egui::ScrollArea::both().id_salt("report_text").max_height(h).min_scrolled_height(h).auto_shrink([false, false]).show(ui, |ui| {
+                let label = RichText::new(text).font(theme::font_mono(13.0)).color(theme::text());
+                ui.add(egui::Label::new(label).extend().selectable(true));
+            });
+        };
+        if slot.fixed() {
+            slot.fill_with(ui, 140.0, body);
+        } else {
+            body(ui, 480.0);
+        }
+    });
+}
+
+fn help_panel(ui: &mut Ui, open_setup: &mut bool, slot: &mut Slot) {
     widgets::panel_tinted(ui, tr("Activer la télémétrie dans le jeu"), "AIDE-01", theme::accent(), |ui| {
+        if widgets::hud_button(ui, tr("Ouvrir l'assistant de connexion"), theme::good()).clicked() {
+            *open_setup = true;
+        }
+        ui.add_space(6.0);
         if widgets::is_wide(ui) {
             // Wide layout: in-game steps and user.cfg side by side.
             ui.columns(2, |c| {
@@ -859,7 +984,7 @@ fn help_panel(ui: &mut Ui, slot: &mut Slot) {
     });
 }
 
-fn help_steps(ui: &mut Ui) {
+pub(crate) fn help_steps(ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         widgets::badge(ui, tr("Version requise"), theme::warn());
         ui.label(RichText::new(tr("Star Citizen 5.0.205 ou plus récente")).color(theme::warn()));

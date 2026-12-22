@@ -69,6 +69,10 @@ impl Default for ActionsUi {
 const FAVORITES: &str = "Favoris";
 
 impl ActionsUi {
+    pub(crate) fn known_count(&self) -> usize {
+        self.actions.len()
+    }
+
     pub fn set_actions(&mut self, mut list: Vec<TriggerableAction>) {
         list.sort_by(|a, b| (&a.category, &a.action_name).cmp(&(&b.category, &b.action_name)));
         self.actions = list;

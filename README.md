@@ -98,6 +98,15 @@ sous Windows et macOS.
   la télémétrie revient après plus de 30 min. Elle est aussi sauvegardée chaque minute, et récupérée au lancement suivant après un plantage.
 - Deck : bouton **Favoris**, puis toucher les actions à épingler (rien n'est envoyé au jeu), puis **Terminer**. Page Actions : cliquer sur l'étoile.
 
+### Assistant de connexion et rapport de problème
+
+- Au premier lancement, un **assistant** vérifie que le jeu est lancé, que sa télémétrie répond, que la phrase secrète est acceptée et que les
+  données arrivent, puis dit quoi faire. Il se rouvre en cliquant sur l'état de la liaison (en haut) ou depuis Paramètres > Aide.
+  Il ne modifie aucun fichier du jeu. La détection du jeu lancé n'existe que sous Windows.
+- Paramètres > **Signaler** prépare un fichier texte dans le dossier Téléchargements : version, système, état de la liaison, journal technique et
+  dernière erreur interne. Il s'affiche en entier avant d'être transmis, et l'app n'envoie rien. La phrase secrète, le code des écrans, le nom du
+  joueur, le nom d'utilisateur de l'ordinateur et les adresses réseau en sont retirés.
+
 ## Activer la télémétrie dans le jeu
 
 Options > **Comms, FOIP, VR & Head Tracking** :
@@ -126,7 +135,8 @@ Il faut une version du jeu ≥ 5.0.205. Dans `Game.log`, cherche `Local services
 - Seul accès à Internet : au démarrage, l'app demande à GitHub le numéro de la dernière version (GitHub voit donc ton adresse IP, comme pour
   toute visite). Désactivable dans Paramètres > Général. Rien n'est téléchargé ni installé automatiquement.
 - Si « Écrans du réseau local » est activé, le contenu de Mon hub est envoyé aux appareils associés de ton réseau privé, et nulle part ailleurs.
-- Elle stocke en local, sans chiffrement : la configuration (dont la passphrase et le code des écrans), le journal, l'historique des sessions et les checklists.
+- Elle stocke en local, sans chiffrement : la configuration (dont la passphrase et le code des écrans), le journal, l'historique des sessions, les checklists
+  et un journal technique (1 Mo au plus, les deux derniers lancements).
   Le journal se désactive dans Paramètres ; pour tout effacer, supprime le dossier `sc-telemetry-hub` des données d'application.
 - Une action n'est envoyée au jeu que lorsque tu appuies dessus. Aucune automatisation.
 - Question ou problème : [Issues](https://github.com/BeeNooZee/sc-telemetry-hub/issues).

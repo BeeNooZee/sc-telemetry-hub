@@ -16,6 +16,7 @@ pub mod logbook;
 pub mod performance;
 pub mod session;
 pub mod settings;
+pub mod setup;
 pub mod stats;
 pub mod vehicle;
 pub mod weapons;
